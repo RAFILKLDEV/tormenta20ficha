@@ -4,9 +4,38 @@ const express = require("express");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+
+// O proxy também é iniciado diretamente por alguns atalhos do Firecast. Nessa
+// entrada o Node não recebe automaticamente o arquivo .env, e versões antigas
+// do Node não expõem fetch globalmente. Carregamos os valores locais antes de
+// montar as constantes da aplicação e usamos node-fetch como fallback.
+function loadEnvFile(filePath) {
+    try {
+        if (!fs.existsSync(filePath)) return;
+        const lines = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
+        for (const line of lines) {
+            const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+            if (!match || match[1] in process.env) continue;
+            let value = match[2];
+            if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {
+                value = value.slice(1, -1);
+            }
+            process.env[match[1]] = value;
+        }
+    } catch (error) {
+        console.warn("Não foi possível carregar o .env do proxy:", error.message);
+    }
+}
+
+loadEnvFile(path.join(__dirname, ".env"));
+
+const fetchImpl = globalThis.fetch || require("node-fetch");
 const app = express();
 app.use(express.json({ limit: "25mb" }));
-const API_KEY = process.env.GEMINI_API_KEY || "";
+const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_API_BASE_URL = (process.env.GEMINI_API_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 60000);
 // Configuração mantida para as rotas legadas de consulta/ticket do SAO-NODE.
 // A fila local nova não depende desses segredos; eles só são usados quando
 // um consumidor antigo envia ticket ou pede /sao-node/monster-xml.
@@ -78,7 +107,7 @@ async function saoNodeRequest(pathname, options = {}) {
         error.code = "sao_node_bridge_nao_configurado";
         throw error;
     }
-    const response = await fetch(`${SAO_NODE_BASE_URL}${pathname}`, {
+    const response = await fetchImpl(`${SAO_NODE_BASE_URL}${pathname}`, {
         ...options,
         headers: {
             ...(options.headers || {}),
@@ -295,6 +324,8 @@ app.get("/sao-node/status", (req, res) => {
         firecastReady: Boolean(readyConsumer),
         consumerId: consumer ? consumer.consumerId : null,
         consumer: consumer ? { id: consumer.consumerId, lastSeenAt: consumer.lastSeenAt, ready: consumer.ready === true } : null,
+        geminiConfigured: Boolean(API_KEY),
+        geminiModel: GEMINI_MODEL,
         readyConsumerId: readyConsumer ? readyConsumer.consumerId : null,
         queued: [...transfers.values()].filter((item) => item.status === "queued").length,
         transfers: transfers.size
@@ -321,12 +352,12 @@ app.get("/sao-node/image", async (req, res) => {
     }
     imageCache.delete(cacheKey);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), IMAGE_PROXY_TIMEOUT_MS);
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), IMAGE_PROXY_TIMEOUT_MS) : null;
     try {
-        const response = await fetch(cacheKey, {
+        const response = await fetchImpl(cacheKey, {
             redirect: "follow",
-            signal: controller.signal,
+            signal: controller?.signal,
             headers: { Accept: "image/*,*/*;q=0.8" }
         });
         if (!response.ok) return res.status(502).json({ error: "imagem_origem_http", status: response.status });
@@ -342,7 +373,7 @@ app.get("/sao-node/image", async (req, res) => {
         const detail = error.name === "AbortError" ? "timeout" : error.message;
         return res.status(502).json({ error: "imagem_proxy_erro", message: detail });
     } finally {
-        clearTimeout(timeout);
+        if (timeout !== null) clearTimeout(timeout);
     }
 });
 
@@ -360,7 +391,7 @@ app.get("/sao-node/monster-xml", async (req, res) => {
         if (!campaignId || !monsterId) return xmlError(res, 400, "parametros_ausentes");
         if (!SAO_NODE_SESSION_COOKIE) return xmlError(res, 500, "sao_node_sem_sessao");
         const url = `${SAO_NODE_BASE_URL}/api/v1/campaigns/${encodeURIComponent(campaignId)}/monsters/${encodeURIComponent(monsterId)}/firecast.xml`;
-        const response = await fetch(url, { method: "GET", headers: { cookie: SAO_NODE_SESSION_COOKIE } });
+        const response = await fetchImpl(url, { method: "GET", headers: { cookie: SAO_NODE_SESSION_COOKIE } });
         if (response.status === 401 || response.status === 403) return xmlError(res, response.status, "sao_node_nao_autorizado");
         if (response.status === 404) return xmlError(res, 404, "sao_node_monstro_nao_encontrado");
         if (!response.ok) return xmlError(res, response.status || 502, "sao_node_erro");
@@ -484,6 +515,8 @@ REGRAS IMPORTANTES:
 4. Use <defesa> para o valor de Defesa da criatura.
 5. Sempre preencha todas as tags, mesmo que seja "0" ou "nenhum".
 6. Em cada <ataques><item>, preencha <quantidade> com quantos ataques essa acao faz (ex.: "1", "2", "3"). Se for apenas um, use "1".
+7. Cada <item> de equipamentos, sentidos, pericias, resistencias e imunidades deve conter somente texto legível. Não use sub-tags, objetos JSON, caminhos como "item.mineral.item.cor" ou nomes de propriedades.
+8. Em equipamentos, escreva o nome que deve aparecer na ficha, por exemplo "espada longa", "armadura de couro" ou "símbolo sagrado".
 `;
 
         // ===================================================
@@ -506,15 +539,30 @@ REGRAS IMPORTANTES:
         console.log("📦 Payload enviado:");
         console.log(JSON.stringify(payload, null, 2));
 
-        const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + API_KEY;
+        const url = `${GEMINI_API_BASE_URL}/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`;
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const timeout = setTimeout(() => controller?.abort(), GEMINI_TIMEOUT_MS);
+        let response;
+        let responseText = "";
 
-        const response = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        });
+        try {
+            response = await fetchImpl(url, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": API_KEY
+                },
+                signal: controller?.signal,
+                body: JSON.stringify(payload)
+            });
+            responseText = await response.text();
+        } finally {
+            clearTimeout(timeout);
+        }
 
-        const data = await response.json();
+        let data;
+        try { data = responseText ? JSON.parse(responseText) : {}; }
+        catch { data = { error: { status: "INVALID_RESPONSE", message: responseText.slice(0, 500) } }; }
 
         console.log("📥 Resposta COMPLETA do Gemini:");
         console.log(JSON.stringify(data, null, 2));
@@ -564,6 +612,7 @@ REGRAS IMPORTANTES:
 
     } catch (err) {
         console.error("🔥 ERRO NO PROXY:", err);
+        if (err && err.name === "AbortError") return xmlError(res, 504, "gemini_timeout");
         return xmlError(res, 500, "proxy_erro");
     }
 });

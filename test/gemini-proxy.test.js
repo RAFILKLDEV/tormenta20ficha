@@ -198,3 +198,47 @@ test('falha de persistência não confirma nem perde transferência em memória'
   assert.equal(result.response.status, 503);
   assert.equal(transfers.has('durability'), false);
 });
+
+test('rota Gemini usa a chave no cabeçalho e devolve somente o XML', async (t) => {
+  const queueFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sao-proxy-')), 'queue.json');
+  const previousKey = process.env.GEMINI_API_KEY;
+  const previousBase = process.env.GEMINI_API_BASE_URL;
+  const previousModel = process.env.GEMINI_MODEL;
+  const upstream = http.createServer((request, response) => {
+    assert.equal(request.headers['x-goog-api-key'], 'test-gemini-key');
+    assert.equal(request.url, '/models/gemini-test:generateContent');
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      assert.match(body, /Texto da criatura/);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```xml\\n<criatura><nome>Teste</nome></criatura>\\n```' }] } }] }));
+    });
+  });
+  const upstreamPort = await listen(upstream);
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  process.env.GEMINI_MODEL = 'gemini-test';
+  process.env.GEMINI_API_BASE_URL = `http://127.0.0.1:${upstreamPort}`;
+  const { app, transfers } = loadProxy(queueFile);
+  const server = http.createServer(app);
+  const port = await listen(server);
+  t.after(async () => {
+    transfers.clear();
+    await close(server);
+    await close(upstream);
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+    if (previousBase === undefined) delete process.env.GEMINI_API_BASE_URL;
+    else process.env.GEMINI_API_BASE_URL = previousBase;
+    if (previousModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = previousModel;
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/gemini`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Texto da criatura' })
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '<criatura><nome>Teste</nome></criatura>');
+});

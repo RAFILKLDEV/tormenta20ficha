@@ -76,7 +76,7 @@ local function constructNew_frmMonstros()
             local mod  = tonumber(node[campo]) or 0
             local nome = node.nome or "Criatura"
 
-            rolarExpressaoComoNpc(chat, node, rotulo .. " (" .. nome .. ")", "1d20+" .. mod, self, {
+            rolarExpressaoComoNpc(chat, node, rotulo .. " (" .. nome .. ")", string.format("1d20%+d", mod), self, {
                 name = node.nome,
                 avatar = node.imagemURL
             })
@@ -352,7 +352,7 @@ local function constructNew_frmMonstros()
     obj.edit2 = GUI.fromHandle(_obj_newObject("edit"));
     obj.edit2:setParent(obj.layout9);
     obj.edit2:setAlign("left");
-    obj.edit2:setWidth(300);
+    obj.edit2:setWidth(520);
     obj.edit2:setField("nome");
     obj.edit2:setName("edit2");
 
@@ -766,7 +766,7 @@ local function constructNew_frmMonstros()
 
     obj.label21 = GUI.fromHandle(_obj_newObject("label"));
     obj.label21:setParent(obj.layout21);
-    obj.label21:setText("originalSheet:");
+    obj.label21:setText("Texto original");
     obj.label21:setAlign("top");
     obj.label21:setHeight(20);
     obj.label21:setName("label21");

@@ -47,19 +47,65 @@ local function cleanText(s)
     if not s then return "" end
     s = s:gsub("\r", " "):gsub("\n", " ")
     s = s:gsub("%s+", " ")
-    return s:gsub("^%s+", ""):gsub("%s+$", "")
+    return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 local function xmlDecode(s)
     if type(s) ~= "string" then return "" end
-    return s:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '\"')
-        :gsub("&apos;", "'"):gsub("&amp;", "&")
+    return (s:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '\"')
+        :gsub("&apos;", "'"):gsub("&amp;", "&"))
 end
 
 local function normalize(s)
     if not s then return "" end
     s = cleanText(s)
     return s:lower()
+end
+
+local function trimMultiline(text)
+    return (text:gsub("\r\n?", "\n"):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Older imports may contain UTF-8 bytes that were decoded as Windows-1252.
+local function repairImportedText(text)
+    if not text:find("[\194-\244]") or not utf8.len(text) then return text end
+
+    local windows1252 = {
+        [0x20AC] = 0x80, [0x201A] = 0x82, [0x0192] = 0x83, [0x201E] = 0x84,
+        [0x2026] = 0x85, [0x2020] = 0x86, [0x2021] = 0x87, [0x02C6] = 0x88,
+        [0x2030] = 0x89, [0x0160] = 0x8A, [0x2039] = 0x8B, [0x0152] = 0x8C,
+        [0x017D] = 0x8E, [0x2018] = 0x91, [0x2019] = 0x92, [0x201C] = 0x93,
+        [0x201D] = 0x94, [0x2022] = 0x95, [0x2013] = 0x96, [0x2014] = 0x97,
+        [0x02DC] = 0x98, [0x2122] = 0x99, [0x0161] = 0x9A, [0x203A] = 0x9B,
+        [0x0153] = 0x9C, [0x017E] = 0x9E, [0x0178] = 0x9F
+    }
+    local chars = {}
+    for _, code in utf8.codes(text) do chars[#chars + 1] = code end
+
+    local result = {}
+    local index = 1
+    while index <= #chars do
+        local first = chars[index]
+        local repaired = nil
+        if first >= 0xC2 and first <= 0xF4 then
+            local size = first < 0xE0 and 2 or (first < 0xF0 and 3 or 4)
+            local bytes = {first}
+            for offset = 1, size - 1 do
+                local code = chars[index + offset]
+                local byte = windows1252[code] or code
+                if byte == nil or byte < 0x80 or byte >= 0xC0 then break end
+                bytes[#bytes + 1] = byte
+            end
+            if #bytes == size then
+                local candidate = string.char(table.unpack(bytes))
+                if utf8.len(candidate) then repaired = candidate end
+            end
+            if repaired then index = index + size - 1 end
+        end
+        result[#result + 1] = repaired or utf8.char(first)
+        index = index + 1
+    end
+    return table.concat(result)
 end
 
 local function arredondarInteiro(valor)
@@ -456,6 +502,9 @@ local function exibirDanoLocal(chat, nodo, nomeAtaque, expressao, contexto, npcI
         local linha = montarLinhaDano(nomeAtaque or "", texto, resultados, total)
 
         enviarLinhaComoNpc(chat, nodo, linha, opts, contexto, npcInfo)
+    elseif texto:match("^%d+$") then
+        local linha = montarLinhaDano(nomeAtaque or "", texto, nil, tonumber(texto))
+        enviarLinhaComoNpc(chat, nodo, linha, opts, contexto, npcInfo)
     else
         local linha = string.format("%s - %s", nomeAtaque or "", formatarExpressaoDano(texto))
         enviarLinhaComoNpc(chat, nodo, linha, opts, contexto, npcInfo)
@@ -681,6 +730,10 @@ local function mensagemAmigavelGemini(err, status, responseText)
         return "O Gemini esta sobrecarregado no momento. Aguarde alguns instantes e tente novamente."
     end
 
+    if codigo == "gemini_timeout" or statusNum == 504 then
+        return "O Gemini demorou demais para responder. Tente novamente com um texto menor."
+    end
+
     if codigo == "gemini_bloqueado" then
         return "O Gemini bloqueou a resposta por seguranca. Revise o texto da criatura e tente novamente."
     end
@@ -775,11 +828,12 @@ local TOKEN_ATTACKS_FIELD = TOKEN_FIELD_PREFIX .. "ataques"
 local TOKEN_ATTACK_COUNT_FIELD = TOKEN_FIELD_PREFIX .. "ataques_qtd"
 local TOKEN_NAME_FIELD = TOKEN_FIELD_PREFIX .. "nome"
 local TOKEN_AVATAR_FIELD = TOKEN_FIELD_PREFIX .. "avatar"
+local TOKEN_STATS_FORMAT_FIELD = TOKEN_FIELD_PREFIX .. "statsFormat"
 local TOKEN_MENU_CATEGORIES = {
     {key = "perfil", title = "Perfil", color = "#D0D5DD", itemColor = "#EAECF0"},
     {key = "atributos", title = "Atributos", color = "#F2C94C", itemColor = "#FDE68A"},
-    {key = "resistencias", title = "Resistencias", color = "#EB5757", itemColor = "#FCA5A5"},
-    {key = "pericias", title = "Pericias", color = "#56CCF2", itemColor = "#BAE6FD"},
+    {key = "resistencias", title = "Resistências", color = "#EB5757", itemColor = "#FCA5A5"},
+    {key = "pericias", title = "Perícias", color = "#56CCF2", itemColor = "#BAE6FD"},
     {key = "ataques", title = "Ataques", color = "#F2994A", itemColor = "#FDBA74"},
     {key = "habilidades", title = "Habilidades", color = "#BB6BD9", itemColor = "#E9D5FF"},
     {key = "sentidos", title = "Sentidos", color = "#6FCF97", itemColor = "#BBF7D0"},
@@ -817,6 +871,99 @@ local TOKEN_ATTACK_FIELDS = {
 }
 
 local showTokenAttackPopup = nil
+local ATTRIBUTE_KEYS = {"for", "des", "con", "int", "sab", "car"}
+local SAVE_NAMES = {fort = "Fortitude", ref = "Reflexos", von = "Vontade"}
+
+local function signedNumberText(value)
+    return (tostring(value or ""):gsub("−", "-"):gsub("–", "-"):gsub("—", "-"))
+end
+
+local function challengeRating(value)
+    local text = cleanText(tostring(value or "")):gsub(",", ".")
+    local numerator, denominator = text:match("^(%d+)%s*/%s*(%d+)$")
+    if numerator and tonumber(denominator) > 0 then return numerator .. "/" .. denominator end
+    return tonumber(text)
+end
+
+local function cleanMovement(value)
+    local text = cleanText(tostring(value or ""))
+    while text:lower():match("^deslocamento%s*[: ]") do
+        text = text:gsub("^%S-[: ]%s*", "", 1)
+    end
+    return text
+end
+
+local function sheetReference(original, extra, sourceJson)
+    local sourceText = signedNumberText(original):lower()
+    local notes = signedNumberText(extra)
+    local combatText = notes:lower():match("%f[%a]combat:%s*(.-)%s+resources:") or ""
+    local attrText = notes:lower():match("%f[%a]attributes:%s*(.-)%s+statsvisibility:") or ""
+    local source = {}
+    if cleanText(sourceJson or "") ~= "" then
+        local ok, decoded = pcall(json.decode, sourceJson)
+        if ok and type(decoded) == "table" then source = decoded end
+    end
+    local function object(value)
+        return type(value) == "table" and value or {}
+    end
+
+    local statBlock = object(object(source.statBlocks).default)
+    local combat = object(statBlock.combat)
+    local attributes = object(statBlock.attributes)
+    local resources = object(statBlock.resources)
+    local library = object(object(source.extensions).tormenta20Library)
+    local citation = object(object(library.sources)[1])
+
+    local function number(text, field)
+        local value = text:match("%f[%a]" .. field .. "%s*:?%s*([+-]?%s*%d+)")
+        return value and tonumber((value:gsub("%s+", "")))
+    end
+
+    local function fromSource(value)
+        return tonumber(cleanText(signedNumberText(value)):gsub("%s+", ""), 10)
+    end
+
+    local function ndFromText(text)
+        local pattern = "%f[%a]nd%s*:?%s*"
+        return challengeRating(text:match(pattern .. "(%d+%s*/%s*%d+)") or text:match(pattern .. "(%d+[%.,]?%d*)"))
+    end
+
+    local book, page = notes:match("Fonte bibliográfica:%s*([^\n]-),%s*p%.%s*(%d+)")
+    local result = {
+        nd = challengeRating(statBlock.nd) or ndFromText(sourceText) or ndFromText(notes:lower()),
+        ca = fromSource(combat.defesa) or number(combatText, "defesa"),
+        iniciativa = fromSource(combat.iniciativa) or number(combatText, "iniciativa"),
+        percepcao = fromSource(combat.percepcao) or number(combatText, "percepcao"),
+        pv = fromSource(resources.pv),
+        mana = fromSource(resources.mana or resources.pm),
+        deslocamento = cleanMovement(combat.deslocamento or combatText:match("deslocamento:%s*(.-)%s*$")),
+        fort = fromSource(combat.fortitude or combat.fort) or number(combatText, "fortitude") or number(sourceText, "fort"),
+        ref = fromSource(combat.reflexos or combat.ref) or number(combatText, "reflexos") or number(sourceText, "ref"),
+        von = fromSource(combat.vontade or combat.von) or number(combatText, "vontade") or number(sourceText, "von"),
+        book = citation.book or book,
+        page = tonumber(citation.page or page),
+        attributes = {},
+        saoNodeDump = combatText ~= "" and notes:find("statsVisibility:", 1, true) ~= nil
+    }
+
+    local printedAttributes = sourceText:match("%f[%a](for%s+[+-]?%d+[^\n]*)") or ""
+    for _, key in ipairs(ATTRIBUTE_KEYS) do
+        result.attributes[key] = fromSource(attributes[key]) or number(attrText, key) or number(printedAttributes, key)
+    end
+
+    for _, value in ipairs(object(source.components)) do
+        local component = object(value)
+        local trait = object(component.data)
+        if component.kind == "trait" and normalize(tostring(trait.name or "")) == "sentidos" then
+            result.sentidos = cleanText(trait.description or "")
+            break
+        end
+    end
+    if result.sentidos == nil and result.saoNodeDump then
+        result.sentidos = notes:match("Sentidos%s+Descrição:%s*(.-)%s+INFORMAÇÕES ADICIONAIS")
+    end
+    return result
+end
 
 local KNOWN_DAMAGE_TYPES = {
     "Eletricidade",
@@ -838,48 +985,52 @@ local KNOWN_DAMAGE_TYPES = {
     "Luz"
 }
 
+local function readDiceExpression(text, start)
+    local first, last = text:find("^%d+[dD]%d+", start)
+    if first == nil then return nil end
+
+    while true do
+        local _, termEnd = text:find("^%s*[+-]%s*%d+[dD]%d+", last + 1)
+        if termEnd == nil then
+            _, termEnd = text:find("^%s*[+-]%s*%d+", last + 1)
+        end
+        if termEnd == nil then break end
+        last = termEnd
+    end
+
+    return text:sub(first, last):gsub("%s+", ""):lower(), last
+end
+
 local function normalizeRollExpression(expr)
-    local texto = cleanText(expr or "")
-
-    if texto == "" then
-        return ""
-    end
-
-    texto = texto:gsub("%s+", "")
-
-    if texto:match("^%d+[dD]%d+[%+%-]?%d*$") then
-        return texto
-    end
-
-    if texto:match("^1[dD]20[%+%-]?%d*$") then
-        return texto
-    end
-
-    return ""
+    local text = cleanText(expr or ""):gsub("−", "-")
+    local roll, last = readDiceExpression(text, 1)
+    return last == #text and roll or ""
 end
 
 local function parseBonusNumber(bonus)
-    local texto = cleanText(tostring(bonus or ""))
+    local texto = cleanText(signedNumberText(bonus))
     local numero = texto:match("([+-]?%d+)")
 
     return tonumber(numero) or 0
 end
 
 local function buildAttackRoll(bonus)
-    return "1d20+" .. tostring(parseBonusNumber(bonus))
+    local value = parseBonusNumber(bonus)
+    return value == 0 and "1d20" or string.format("1d20%+d", value)
 end
 
 local function extractDamageRolls(texto)
     local rolls = {}
-    local base = cleanText(texto or "")
+    local base = cleanText(texto or ""):gsub("−", "-")
+    local start = base:find("%d+[dD]%d+")
 
-    for roll in base:gmatch("(%d+[dD]%d+%s*[%+%-]?%s*%d*)") do
-        local normalized = normalizeRollExpression(roll)
-        if normalized ~= "" then
-            rolls[#rolls + 1] = normalized
-        end
+    while start ~= nil do
+        local roll, last = readDiceExpression(base, start)
+        rolls[#rolls + 1] = roll
+        start = base:find("%d+[dD]%d+", last + 1)
     end
 
+    if #rolls == 0 and base:match("^%d+$") then rolls[1] = base end
     return rolls
 end
 
@@ -892,7 +1043,7 @@ local function decodeDamageRolls(texto)
     local base = cleanText(texto or "")
 
     for roll in base:gmatch("([^;]+)") do
-        local normalized = normalizeRollExpression(roll)
+        local normalized = roll:match("^%s*(%d+)%s*$") or normalizeRollExpression(roll)
         if normalized ~= "" then
             rolls[#rolls + 1] = normalized
         end
@@ -901,13 +1052,31 @@ local function decodeDamageRolls(texto)
     return rolls
 end
 
+local function attackCriticalValues(text)
+    local compact = cleanText(text):gsub("%s+", ""):lower()
+    local margem, multiplicador = compact:match("^(%d+)/x(%d+)$")
+    if margem == nil then margem, multiplicador = compact:match("^(%d+)/(%d+)x$") end
+    margem = tonumber(margem or compact:match("^(%d+)$") or compact:match("^(%d+)%-20$"))
+    multiplicador = tonumber(multiplicador or compact:match("^x(%d+)$") or compact:match("^(%d+)x$"))
+    if compact ~= "" and margem == nil and multiplicador == nil then return nil end
+    if margem ~= nil and (margem < 2 or margem > 20) then return nil end
+    if multiplicador ~= nil and (multiplicador < 2 or multiplicador > 99) then return nil end
+    return margem or 20, multiplicador or 2
+end
+
 local function prepareAttackRollFields(atk)
     if type(atk) ~= "table" then
         return atk
     end
 
     atk.bonus = cleanText(atk.bonus or ""):gsub("%s+", "")
-    atk.dano = cleanText(atk.dano or ""):gsub("%s+", "")
+    atk.dano = cleanText(atk.dano or "")
+    atk.critico = cleanText(atk.critico or "")
+    local dano, critico = atk.dano:match("^(.-)%s*,%s*(.+)$")
+    if critico ~= nil and attackCriticalValues(critico) ~= nil then
+        atk.dano = dano
+        if atk.critico == "" then atk.critico = critico end
+    end
 
     if cleanText(atk.rolagemAtaque or "") == "" then
         atk.rolagemAtaque = buildAttackRoll(atk.bonus)
@@ -915,14 +1084,31 @@ local function prepareAttackRollFields(atk)
         atk.rolagemAtaque = normalizeRollExpression(atk.rolagemAtaque)
     end
 
-    local danos = decodeDamageRolls(atk.rolagensDano or "")
+    local danos = extractDamageRolls(atk.dano)
     if #danos == 0 then
-        danos = extractDamageRolls(atk.dano)
+        danos = decodeDamageRolls(atk.rolagensDano or "")
     end
 
     atk.rolagensDano = encodeDamageRolls(danos)
 
     return atk
+end
+
+local function attackDamageRolls(atk, critical)
+    local rolls = decodeDamageRolls(atk.rolagensDano)
+    if not critical then
+        if #rolls == 0 and atk.dano ~= "" then rolls[1] = atk.dano end
+        return rolls
+    end
+
+    local threat, multiplier = attackCriticalValues(atk.critico)
+    if threat == nil or rolls[1] == nil then return {} end
+    local damage, replaced = rolls[1]:gsub("^(%d+)d", function(count)
+        return tostring(tonumber(count) * multiplier) .. "d"
+    end)
+    if replaced == 0 then return {} end
+    rolls[1] = damage
+    return rolls, threat
 end
 
 local function prepareTokenUserDataFields(token, fields)
@@ -953,7 +1139,7 @@ local function tokenMenuField(categoryKey, index, field)
 end
 
 local function buildTokenAttackUserDataFields(count)
-    local fields = {TOKEN_ATTACK_COUNT_FIELD}
+    local fields = {TOKEN_ATTACKS_FIELD, TOKEN_ATTACK_COUNT_FIELD}
 
     for i = 1, count do
         for _, field in ipairs(TOKEN_ATTACK_FIELDS) do
@@ -965,7 +1151,7 @@ local function buildTokenAttackUserDataFields(count)
 end
 
 local function buildTokenMenuUserDataFields(categories)
-    local fields = {}
+    local fields = {TOKEN_STATS_FORMAT_FIELD}
 
     for _, def in ipairs(TOKEN_MENU_CATEGORIES) do
         local items = categories and categories[def.key] or {}
@@ -1021,6 +1207,97 @@ local function normalizeAttackForToken(atk)
         rolagemAtaque = cleanText(atk.rolagemAtaque or ""),
         rolagensDano = cleanText(atk.rolagensDano or "")
     })
+end
+
+local function attackIdentity(atk)
+    local fields = {
+        "nome",
+        "bonus",
+        "dano",
+        "critico",
+        "tipo",
+        "alcance",
+        "descricao",
+        "observacoes",
+        "rolagemAtaque",
+        "rolagensDano"
+    }
+    local values = {}
+
+    for _, field in ipairs(fields) do
+        values[#values + 1] = normalize(atk[field] or "")
+    end
+
+    return table.concat(values, "\31")
+end
+
+local function numericAttackQuantity(atk)
+    local quantidade = cleanText(atk.quantidade or "")
+    local numero = quantidade:match("^[xX]?(%d+)$")
+
+    return tonumber(numero)
+end
+
+local function attackDisplayName(atk)
+    local quantity = numericAttackQuantity(atk)
+    local name = cleanText(atk.nome or "")
+    return quantity and quantity > 1 and (quantity .. "× " .. name) or name
+end
+
+local function attackBonusLabel(atk)
+    local bonus = parseBonusNumber(atk.bonus)
+    return string.format("Ataque %+d", bonus)
+end
+
+local function attackActions(atk)
+    local actions = {{kind = "attack", text = attackBonusLabel(atk)}}
+    local rolls = attackDamageRolls(atk, false)
+    if #rolls > 0 then
+        actions[#actions + 1] = {kind = "damage", text = "Dano " .. table.concat(rolls, " / ")}
+    end
+    local critical, threat = attackDamageRolls(atk, true)
+    if #critical > 0 then
+        local label = threat < 20 and ("Crítico " .. threat .. "+") or "Crítico"
+        actions[#actions + 1] = {kind = "critical", text = label}
+    end
+    return actions
+end
+
+-- Keep one clickable item per attack definition.  The quantity belongs to the
+-- attack definition and must never multiply its damage rolls when clicked.
+local function groupTokenAttacks(ataques)
+    local grouped = {}
+    local indexes = {}
+    local occurrenceCounts = {}
+
+    for _, rawAttack in ipairs(ataques or {}) do
+        local ataque = normalizeAttackForToken(rawAttack)
+
+        if ataque ~= nil then
+            local key = attackIdentity(ataque)
+            local index = indexes[key]
+
+            if index == nil then
+                ataque.quantidade = cleanText(ataque.quantidade or "")
+                grouped[#grouped + 1] = ataque
+                indexes[key] = #grouped
+                occurrenceCounts[key] = numericAttackQuantity(ataque) or 1
+            else
+                local atual = grouped[index]
+                local atualQuantidade = numericAttackQuantity(atual)
+                local novaQuantidade = numericAttackQuantity(ataque)
+                occurrenceCounts[key] = occurrenceCounts[key] + (novaQuantidade or 1)
+
+                if atualQuantidade ~= nil or novaQuantidade ~= nil then
+                    atual.quantidade = tostring(occurrenceCounts[key])
+                elseif occurrenceCounts[key] > 1 then
+                    atual.quantidade = tostring(occurrenceCounts[key])
+                end
+            end
+        end
+    end
+
+    return grouped
 end
 
 local function splitTokenAttackLine(line)
@@ -1092,7 +1369,7 @@ local function decodeTokenAttacks(raw)
         end
     end
 
-    return ataques
+    return groupTokenAttacks(ataques)
 end
 
 local function writeTokenAttacksToUserData(token, userData, ataques)
@@ -1100,12 +1377,15 @@ local function writeTokenAttacksToUserData(token, userData, ataques)
         return
     end
 
-    ataques = ataques or {}
+    ataques = groupTokenAttacks(ataques or {})
 
     prepareTokenUserDataFields(token, buildTokenAttackUserDataFields(#ataques))
 
     userData[TOKEN_ATTACK_COUNT_FIELD] = tostring(#ataques)
-    userData[TOKEN_ATTACKS_FIELD] = ""
+    -- Keep the compact encoded representation for tokens created by an older
+    -- version of the plugin. The indexed fields below are the primary format,
+    -- while this value lets the current menu upgrade an existing token.
+    userData[TOKEN_ATTACKS_FIELD] = encodeTokenAttacks(ataques)
 
     for i, atk in ipairs(ataques) do
         local ataque = normalizeAttackForToken(atk)
@@ -1140,7 +1420,7 @@ local function readTokenAttacksFromUserDataFields(userData)
         end
     end
 
-    return ataques
+    return groupTokenAttacks(ataques)
 end
 
 local function normalizeMenuItem(item)
@@ -1148,17 +1428,17 @@ local function normalizeMenuItem(item)
         return nil
     end
 
-    local nome = cleanText(item.nome or item.texto or "")
-    local texto = cleanText(item.texto or "")
+    local nome = cleanText(repairImportedText(item.nome or item.texto or ""))
+    local texto = trimMultiline(repairImportedText(item.texto or ""))
 
-    if (nome == "" and texto == "") or normalize(nome) == "nenhum" or normalize(texto) == "nenhum" then
+    if (nome == "" and texto == "") or normalize(nome):match("^nenhuma?s?$") or normalize(texto):match("^nenhuma?s?$") then
         return nil
     end
 
     local normalized = {}
 
     for _, field in ipairs(TOKEN_MENU_ITEM_FIELDS) do
-        normalized[field] = cleanText(item[field] or "")
+        normalized[field] = cleanText(repairImportedText(item[field] or ""))
     end
 
     normalized.nome = nome
@@ -1181,6 +1461,7 @@ local function writeTokenMenuCategoriesToUserData(token, userData, categories)
     end
 
     prepareTokenUserDataFields(token, buildTokenMenuUserDataFields(categories))
+    userData[TOKEN_STATS_FORMAT_FIELD] = "2"
 
     for _, def in ipairs(TOKEN_MENU_CATEGORIES) do
         local items = categories and categories[def.key] or {}
@@ -1192,7 +1473,7 @@ local function writeTokenMenuCategoriesToUserData(token, userData, categories)
 
             if normalized ~= nil then
                 for _, field in ipairs(TOKEN_MENU_ITEM_FIELDS) do
-                    userData[tokenMenuField(def.key, i, field)] = cleanText(normalized[field] or "")
+                    userData[tokenMenuField(def.key, i, field)] = normalized[field] or ""
                 end
             end
         end
@@ -1225,7 +1506,18 @@ local function readTokenMenuCategoriesFromUserData(userData)
         end
     end
 
-    return categories
+    -- Tokens generated before the menu fields were introduced only contain
+    -- the encoded attack payload. Read it as a compatibility path so the
+    -- middle-button menu still rolls damage until the token is regenerated.
+    if #(categories.ataques or {}) == 0 then
+        local ataques = readTokenAttacksFromUserDataFields(userData)
+        if #ataques == 0 then
+            ataques = decodeTokenAttacks(userData[TOKEN_ATTACKS_FIELD] or "")
+        end
+        if #ataques > 0 then categories.ataques = ataques end
+    end
+
+    return categories, userData[TOKEN_STATS_FORMAT_FIELD] ~= "2"
 end
 
 local function parseAttackFromTextItem(itemText)
@@ -1241,6 +1533,7 @@ local function parseAttackFromTextItem(itemText)
     local bonus = ""
     local dano = ""
     local tipo = ""
+    local critico = ""
     local nome = texto
 
     if bonusStart ~= nil then
@@ -1252,7 +1545,22 @@ local function parseAttackFromTextItem(itemText)
 
     if danoStart ~= nil then
         dano = cleanText(texto:sub(danoStart, danoEnd):gsub("%s+", ""))
-        tipo = cleanText(texto:sub(danoEnd + 1):gsub("^%)", ""):gsub("^%(", ""))
+        local sufixo = cleanText(texto:sub(danoEnd + 1))
+        sufixo = sufixo:gsub("^[,;]%s*", ""):gsub("[%.%)]+%s*$", "")
+
+        local critStart, critEnd = sufixo:find("[,;]%s*%d+[%w/xX]*%s*$")
+        if critStart ~= nil then
+            critico = sufixo:sub(critStart):match("%d+[%w/xX]*") or ""
+            tipo = cleanText(sufixo:sub(1, critStart - 1))
+        else
+            local leadingCritStart, leadingCritEnd = sufixo:find("^%d+[%w/xX]*")
+            if leadingCritStart ~= nil then
+                critico = sufixo:sub(leadingCritStart, leadingCritEnd)
+                tipo = cleanText(sufixo:sub(leadingCritEnd + 1):gsub("^[,;]%s*", ""))
+            else
+                tipo = sufixo
+            end
+        end
     end
 
     nome = cleanText(nome:gsub("%s+[xX]%d+%s*$", ""))
@@ -1267,8 +1575,8 @@ local function parseAttackFromTextItem(itemText)
         bonus = bonus,
         dano = dano,
         tipo = tipo,
+        critico = critico,
         alcance = "",
-        critico = "",
         descricao = "",
         observacoes = ""
     })
@@ -1353,7 +1661,7 @@ local function parseAttackSequenceFromText(texto)
         restante = proximo
     end
 
-    return ataques
+    return groupTokenAttacks(ataques)
 end
 
 local function parseAttacksFromText(texto)
@@ -1420,7 +1728,7 @@ local function buildTokenAttackPayload(nodo)
         ataques = parseAttacksFromText(nodo.ataques_texto or "")
     end
 
-    return ataques
+    return groupTokenAttacks(ataques)
 end
 
 local function splitTokenTextList(texto, splitCommas)
@@ -1465,7 +1773,7 @@ local function resolveDataForTokenPayload(nodo)
 end
 
 local function rollFromTrailingBonus(texto)
-    local bonus = cleanText(texto or ""):match("([+-]?%d+)%s*$")
+    local bonus = cleanText(texto or ""):match("([+-]?%d+)%s*[%.;,:]?$")
 
     if bonus == nil then
         return ""
@@ -1488,14 +1796,58 @@ local function buildTokenMenuCategories(nodo, ataques)
     }
 
     local function addScalar(categoryKey, label, value)
-        local text = cleanText(tostring(value or ""))
+        local text = trimMultiline(tostring(value or ""))
 
         if text ~= "" and normalize(text) ~= "nenhum" then
             addMenuItem(categories[categoryKey], {nome = label, texto = label .. ": " .. text})
         end
     end
 
+    local function listOrFallback(values, fallback)
+        if type(values) == "table" and #values > 0 then
+            return values
+        end
+        return fallback or {}
+    end
+
+    local function equipmentDisplayText(value, seen)
+        if type(value) == "string" or type(value) == "number" then
+            return cleanText(value)
+        end
+
+        if type(value) ~= "table" then
+            return ""
+        end
+
+        seen = seen or {}
+        if seen[value] then return "" end
+        seen[value] = true
+
+        for _, field in ipairs({"nome", "name", "descricao", "description", "item", "objeto", "arma", "armadura", "mineral", "cor"}) do
+            local text = equipmentDisplayText(value[field], seen)
+            if text ~= "" then return text end
+        end
+
+        return ""
+    end
+
+    local function findNamedBonus(items, name)
+        for _, item in ipairs(items or {}) do
+            local texto = cleanText(item or "")
+            if normalize(texto):find(name, 1, true) ~= nil then
+                local bonus = texto:match("([+-]?%d+)%s*[%.;,:]?$")
+                if bonus ~= nil then
+                    return tonumber(bonus)
+                end
+            end
+        end
+        return nil
+    end
+
     if nodo ~= nil then
+        local periciasItens = listOrFallback(data.pericias, splitTokenTextList(nodo.pericias_texto, true))
+        local sentidosItens = listOrFallback(data.sentidos, splitTokenTextList(nodo.sentidos, true))
+
         addScalar("perfil", "Nome", nodo.nome or data.nome or "")
         addScalar("perfil", "ND", tostring(nodo.nd or data.nd or ""))
         addScalar("perfil", "Tipo", nodo.tipo or data.tipo or "")
@@ -1504,7 +1856,50 @@ local function buildTokenMenuCategories(nodo, ataques)
         addScalar("perfil", "Mana", tostring(nodo.mana or data.mana or ""))
         addScalar("perfil", "Defesa", tostring(nodo.ca or data.ca or ""))
         addScalar("perfil", "Deslocamento", nodo.deslocamento or data.deslocamento or "")
-        addScalar("perfil", "Descricao", nodo.descricao or data.descricao or "")
+        addScalar("perfil", "Descrição", nodo.descricao or data.descricao or "")
+        addScalar("perfil", "Dados adicionais", nodo.dadosAdicionais or data.dadosAdicionais or "")
+        local original = trimMultiline(nodo.originalSheet or data.originalSheet or "")
+        if original == "" then original = trimMultiline(nodo.textoBrutoIA or "") end
+        addScalar("perfil", "Texto original", original)
+        local reference = data.reference or sheetReference(original, nodo.dadosAdicionais, nodo.saoNodeSourceJson)
+        if reference.book and reference.page then
+            addScalar("perfil", "Fonte", reference.book .. ", p. " .. tostring(reference.page))
+        end
+
+        local iniciativaTexto = findNamedBonus(periciasItens, "iniciativa")
+        local percepcaoSentido = findNamedBonus(sentidosItens, "percep")
+        local percepcaoPericia = findNamedBonus(periciasItens, "percep")
+        local iniciativa = iniciativaTexto or tonumber(nodo.iniciativa or data.iniciativa)
+        local percepcao = percepcaoSentido or percepcaoPericia
+            or tonumber(nodo.percepcao or data.percepcao)
+
+        if iniciativa == 0 and iniciativaTexto == nil then
+            iniciativa = nil
+        end
+
+        if percepcao == 0
+            and percepcaoSentido == nil
+            and percepcaoPericia == nil then
+            percepcao = nil
+        end
+
+        if tonumber(iniciativa) ~= nil then
+            addMenuItem(categories.perfil, {
+                nome = "Iniciativa " .. tostring(iniciativa),
+                texto = "Iniciativa " .. tostring(iniciativa),
+                rolagem = buildAttackRoll(iniciativa),
+                tipo = "iniciativa"
+            })
+        end
+
+        if tonumber(percepcao) ~= nil then
+            addMenuItem(categories.perfil, {
+                nome = "Percepção " .. tostring(percepcao),
+                texto = "Percepção " .. tostring(percepcao),
+                rolagem = buildAttackRoll(percepcao),
+                tipo = "percepcao"
+            })
+        end
 
         local attrs = {
             {"FOR", nodo.att_for or (data.atributos and data.atributos["for"])},
@@ -1543,19 +1938,23 @@ local function buildTokenMenuCategories(nodo, ataques)
             end
         end
 
-        for _, item in ipairs(data.resistencias or splitTokenTextList(nodo.resistencias_texto, true)) do
+        for _, item in ipairs(listOrFallback(data.resistencias, splitTokenTextList(nodo.resistencias_texto, true))) do
             addMenuItem(categories.resistencias, {nome = item, texto = item, tipo = "resistencia"})
         end
 
-        for _, item in ipairs(data.imunidades or splitTokenTextList(nodo.imunidades_texto, true)) do
+        for _, item in ipairs(listOrFallback(data.imunidades, splitTokenTextList(nodo.imunidades_texto, true))) do
             addMenuItem(categories.resistencias, {nome = "Imunidade: " .. item, texto = item, tipo = "imunidade"})
         end
 
-        for _, item in ipairs(data.pericias or splitTokenTextList(nodo.pericias_texto, true)) do
-            addMenuItem(categories.pericias, {nome = item, texto = item, rolagem = rollFromTrailingBonus(item)})
+        for _, item in ipairs(periciasItens) do
+            local itemNormalizado = normalize(item)
+            if itemNormalizado:find("inici", 1, true) == nil
+                and itemNormalizado:find("percep", 1, true) == nil then
+                addMenuItem(categories.pericias, {nome = item, texto = item, rolagem = rollFromTrailingBonus(item)})
+            end
         end
 
-        for _, atk in ipairs(ataques or {}) do
+        for _, atk in ipairs(groupTokenAttacks(ataques or {})) do
             addMenuItem(categories.ataques, atk)
         end
 
@@ -1566,7 +1965,8 @@ local function buildTokenMenuCategories(nodo, ataques)
                     texto = hab.texto or hab.descricao or hab.nome or "",
                     tipo = hab.tipo or "",
                     descricao = hab.descricao or "",
-                    observacoes = hab.observacoes or ""
+                    observacoes = hab.observacoes or "",
+                    rolagem = hab.rolagem or rollFromTrailingBonus(hab.texto or hab.descricao or hab.nome or "")
                 })
             end
         else
@@ -1575,12 +1975,41 @@ local function buildTokenMenuCategories(nodo, ataques)
             end
         end
 
-        for _, item in ipairs(data.sentidos or splitTokenTextList(nodo.sentidos, true)) do
-            addMenuItem(categories.sentidos, {nome = item, texto = item})
+        for _, magia in ipairs(listOrFallback(data.magias, splitTokenTextList(nodo.magias_texto, false))) do
+            if type(magia) == "table" then
+                addMenuItem(categories.habilidades, {
+                    nome = magia.nome or "",
+                    texto = magia.texto or magia.descricao or magia.nome or "",
+                    tipo = "magia",
+                    descricao = magia.descricao or magia.observacoes or "",
+                    observacoes = magia.observacoes or "",
+                    rolagem = magia.rolagem or rollFromTrailingBonus(magia.texto or magia.descricao or "")
+                })
+            else
+                addMenuItem(categories.habilidades, {nome = magia, texto = magia, tipo = "magia"})
+            end
         end
 
-        for _, item in ipairs(data.equipamentos or splitTokenTextList(nodo.equipamentos, true)) do
-            addMenuItem(categories.equipamentos, {nome = item, texto = item})
+        for _, item in ipairs(sentidosItens) do
+            if normalize(item) ~= "sentidos" and normalize(item):find("percep", 1, true) == nil then
+                addMenuItem(categories.sentidos, {nome = item, texto = item})
+            end
+        end
+
+        for _, item in ipairs(listOrFallback(data.equipamentos, splitTokenTextList(nodo.equipamentos, true))) do
+            local equipamento = equipmentDisplayText(item)
+            if equipamento ~= "" then
+                addMenuItem(categories.equipamentos, {nome = equipamento, texto = equipamento})
+            end
+        end
+
+        local tesouro = cleanText(nodo.tesouro or data.tesouro or "")
+        if tesouro ~= "" and normalize(tesouro) ~= "nenhum" then
+            addMenuItem(categories.equipamentos, {
+                nome = "Tesouro",
+                texto = "Tesouro " .. tesouro,
+                tipo = "tesouro"
+            })
         end
     end
 
@@ -1599,7 +2028,7 @@ end
 
 local function getTokenNpcInfo(token)
     local userData = safeTokenUserData(token) or {}
-    local nome = cleanText(userData[TOKEN_NAME_FIELD] or "")
+    local nome = cleanText(repairImportedText(userData[TOKEN_NAME_FIELD] or ""))
     local avatar = cleanText(userData[TOKEN_AVATAR_FIELD] or "")
 
     if nome == "" and token ~= nil then
@@ -1632,7 +2061,7 @@ end
 local function buildFichaSavePayload(nodo)
     return {
         nome = nodo.nome or "",
-        nd = tonumber(nodo.nd) or 0,
+        nd = challengeRating(nodo.nd) or 0,
         tipo = nodo.tipo or "",
         tamanho = nodo.tamanho or "",
         descricao = nodo.descricao or "",
@@ -1642,6 +2071,7 @@ local function buildFichaSavePayload(nodo)
         iniciativa = tonumber(nodo.iniciativa) or 0,
         percepcao = tonumber(nodo.percepcao) or 0,
         deslocamento = nodo.deslocamento or "",
+        tesouro = nodo.tesouro or "",
         att_for = tonumber(nodo.att_for) or 0,
         att_des = tonumber(nodo.att_des) or 0,
         att_con = tonumber(nodo.att_con) or 0,
@@ -1836,7 +2266,13 @@ local function extractList(xml, tag)
     if not block then return res end
 
     for itemText in block:gmatch("<item>%s*(.-)%s*</item>") do
-        res[#res + 1] = cleanText(itemText)
+        local namedItem = extractTag(itemText, "nome")
+        if namedItem == "" then namedItem = extractTag(itemText, "name") end
+        if namedItem ~= "" then
+            res[#res + 1] = namedItem
+        else
+            res[#res + 1] = cleanText(flattenXMLText(itemText))
+        end
     end
 
     if #res == 0 then
@@ -1847,8 +2283,8 @@ local function extractList(xml, tag)
 end
 
 local function extractNumberTag(xml, tag)
-    local txt = extractTag(xml, tag)
-    local num = txt:match("(-?%d+)")
+    local txt = signedNumberText(extractTag(xml, tag))
+    local num = txt:match("([+-]?%d+)")
     return tonumber(num) or 0
 end
 
@@ -1911,7 +2347,7 @@ local function buildHowToPlayText(data)
     local perfil = {}
     if cleanText(data.tipo or "") ~= "" then perfil[#perfil + 1] = data.tipo end
     if cleanText(data.tamanho or "") ~= "" then perfil[#perfil + 1] = data.tamanho end
-    if tonumber(data.nd or 0) > 0 then perfil[#perfil + 1] = "ND " .. tostring(data.nd) end
+    if data.nd ~= nil and data.nd ~= 0 then perfil[#perfil + 1] = "ND " .. tostring(data.nd) end
     if #perfil > 0 then
         linhas[#linhas + 1] = ""
         linhas[#linhas + 1] = "Perfil: " .. table.concat(perfil, ", ")
@@ -1991,13 +2427,13 @@ end
 -- PARSE XML DA CRIATURA
 ------------------------------------------------------------
 
-local function parseCriaturaXML(xml)
-    xml = extractCriaturaXML(xml)
+local function parseCriaturaXML(xml, savedOriginal, savedSource)
+    xml = extractCriaturaXML(repairImportedText(xml or ""))
 
     local data = {}
 
     data.nome         = extractTag(xml, "nome")
-    data.nd           = extractNumberTag(xml, "nd")
+    data.nd           = challengeRating(extractTag(xml, "nd")) or 0
     data.tipo         = extractTag(xml, "tipo")
     data.tamanho      = extractTag(xml, "tamanho")
     data.descricao    = extractRawTag(xml, "descricao")
@@ -2009,14 +2445,27 @@ local function parseCriaturaXML(xml)
     if data.ca == 0 then
         data.ca = extractNumberTag(xml, "defesa")
     end
-    data.deslocamento = extractTag(xml, "deslocamento")
+    data.deslocamento = cleanMovement(extractTag(xml, "deslocamento"))
     data.iniciativa   = extractNumberTag(xml, "iniciativa")
     data.percepcao    = extractNumberTag(xml, "percepcao")
+    data.tesouro      = extractTag(xml, "tesouro")
     data.imagemURL    = extractTag(xml, "imagemURL")
     if data.imagemURL == "" then data.imagemURL = extractTag(xml, "imagem") end
     data.originalSheet = extractRawTag(xml, "originalSheet")
     data.dadosAdicionais = extractRawTag(xml, "dadosAdicionais")
     data.saoNodeSourceJson = extractRawTag(xml, "saoNodeSourceJson")
+    local original = trimMultiline(savedOriginal or "")
+    local source = trimMultiline(savedSource or "")
+    local reference = sheetReference(
+        original ~= "" and repairImportedText(original) or data.originalSheet,
+        data.dadosAdicionais,
+        source ~= "" and repairImportedText(source) or data.saoNodeSourceJson
+    )
+    data.reference = reference
+    for _, key in ipairs({"nd", "ca", "pv", "mana", "iniciativa", "percepcao"}) do
+        data[key] = reference[key] or data[key]
+    end
+    if reference.deslocamento ~= "" then data.deslocamento = reference.deslocamento end
 
     local atr = extractBlock(xml, "atributos") or ""
     data.atributos = {
@@ -2027,8 +2476,21 @@ local function parseCriaturaXML(xml)
         ["sab"] = extractNumberTag(atr, "sab"),
         ["car"] = extractNumberTag(atr, "car")
     }
+    for _, key in ipairs(ATTRIBUTE_KEYS) do
+        data.atributos[key] = reference.attributes[key] or data.atributos[key]
+    end
 
     data.sentidos     = extractList(xml, "sentidos")
+    if cleanText(reference.sentidos or "") ~= "" then
+        local senses = {}
+        for _, item in ipairs(data.sentidos) do
+            if normalize(item) ~= "sentidos" and normalize(item) ~= normalize(reference.sentidos) then
+                senses[#senses + 1] = item
+            end
+        end
+        senses[#senses + 1] = reference.sentidos
+        data.sentidos = senses
+    end
     data.pericias     = extractList(xml, "pericias")
     data.resistencias = extractList(xml, "resistencias")
     data.imunidades   = extractList(xml, "imunidades")
@@ -2037,9 +2499,9 @@ local function parseCriaturaXML(xml)
     -- DEFESAS: primeiro <defesas>, depois fallback em resistÃªncias
     --------------------------------------------------------
     local defBlock = extractBlock(xml, "defesas") or ""
-    data.fort = extractNumberTag(defBlock, "fort")
-    data.ref  = extractNumberTag(defBlock, "ref")
-    data.von  = extractNumberTag(defBlock, "von")
+    data.fort = reference.fort or extractNumberTag(defBlock, "fort")
+    data.ref  = reference.ref or extractNumberTag(defBlock, "ref")
+    data.von  = reference.von or extractNumberTag(defBlock, "von")
     data.defesas = {
         fort = data.fort,
         ref = data.ref,
@@ -2050,9 +2512,9 @@ local function parseCriaturaXML(xml)
         local rlow = r:lower()
         local v = tonumber(r:match("([+-]?%d+)")) or 0
 
-        if data.fort == 0 and rlow:find("fort") then data.fort = v end
-        if data.ref  == 0 and rlow:find("ref")  then data.ref  = v end
-        if data.von  == 0 and (rlow:find("von") or rlow:find("vont")) then
+        if reference.fort == nil and data.fort == 0 and rlow:find("fort") then data.fort = v end
+        if reference.ref == nil and data.ref == 0 and rlow:find("ref") then data.ref = v end
+        if reference.von == nil and data.von == 0 and (rlow:find("von") or rlow:find("vont")) then
             data.von = v
         end
     end
@@ -2154,8 +2616,10 @@ local function parseCriaturaXML(xml)
                 custo       = extractTag(item, "custo"),
                 recarga     = extractTag(item, "recarga"),
                 gatilho     = extractTag(item, "gatilho"),
+                rolagem     = extractTag(item, "rolagem"),
                 observacoes = extractRawTag(item, "observacoes")
             }
+            if hab.tipo == "" then hab.tipo = extractTag(item, "action") end
 
             hab.texto = cleanText(table.concat({
                 hab.nome,
@@ -2196,6 +2660,7 @@ local function parseCriaturaXML(xml)
                 nome = extractTag(item, "nome"), descricao = extractRawTag(item, "descricao"),
                 custo = extractTag(item, "custo"), alcance = extractTag(item, "alcance"),
                 alvo = extractTag(item, "alvo"), duracao = extractTag(item, "duracao"),
+                rolagem = extractTag(item, "rolagem"),
                 observacoes = extractRawTag(item, "observacoes")
             }
             magia.texto = cleanText(table.concat({magia.nome, magia.descricao, magia.custo,
@@ -2217,7 +2682,30 @@ function rebuildDataIAFromXML(node)
         return nil
     end
 
-    local data = parseCriaturaXML(node.xmlCriatura)
+    local data = parseCriaturaXML(node.xmlCriatura, node.originalSheet or node.textoBrutoIA, node.saoNodeSourceJson)
+    if node[TOKEN_STATS_FORMAT_FIELD] ~= "2" then
+        local xml = extractCriaturaXML(node.xmlCriatura)
+        local attributes = extractBlock(xml, "atributos") or ""
+        local defenses = extractBlock(xml, "defesas") or ""
+
+        local function recoverField(field, oldValue, newValue)
+            if tostring(node[field]) == tostring(oldValue) and oldValue ~= newValue then
+                node[field] = newValue
+            end
+        end
+
+        recoverField("nd", extractNumberTag(xml, "nd"), data.nd)
+        recoverField("deslocamento", extractTag(xml, "deslocamento"), data.deslocamento)
+        for _, key in ipairs(ATTRIBUTE_KEYS) do
+            local oldValue = tonumber(extractTag(attributes, key):match("(-?%d+)")) or 0
+            recoverField("att_" .. key, oldValue, data.atributos[key])
+        end
+        for _, key in ipairs({"fort", "ref", "von"}) do
+            local oldValue = tonumber(extractTag(defenses, key):match("(-?%d+)")) or 0
+            recoverField("res_" .. key, oldValue, data[key])
+        end
+        node[TOKEN_STATS_FORMAT_FIELD] = "2"
+    end
     node.dataIA = data
     node.comoJogar = buildHowToPlayText(data)
     node[TOKEN_ATTACKS_FIELD] = encodeTokenAttacks(data.ataques or {})
@@ -2280,7 +2768,7 @@ local function addActionRollColumns(parent, title, items, color, data, nodo, pre
         column.align = "none"
         column.vertAlign = "leading"
         column.width = 270
-        column.height = 32 + (itemCount * 38)
+        column.height = 32 + (itemCount * 76)
         column.margins = {right = 8, bottom = 8}
         column.parent = row
 
@@ -2312,7 +2800,7 @@ local function addActionRollColumns(parent, title, items, color, data, nodo, pre
             column.align = "none"
             column.vertAlign = "leading"
             column.width = 270
-            column.height = 32 + (itemCount * 38)
+            column.height = 32 + (itemCount * 76)
             column.margins = {right = 8, bottom = 8}
             column.parent = row
 
@@ -2337,7 +2825,9 @@ end
 
 local function buildUntrainedAttributeSkills(data, nodo)
     data = data or {}
-    local nd = tonumber((data and data.nd) or (nodo and nodo.nd) or 0) or 0
+    local rating = tostring(data.nd or (nodo and nodo.nd) or 0)
+    local numerator, denominator = rating:match("^(%d+)/(%d+)$")
+    local nd = tonumber(rating) or (numerator and tonumber(denominator) > 0 and numerator / denominator) or 0
     local base = math.floor(nd / 2) + 2
     local attrs = {
         {"Pericia de Forca", (data.atributos and data.atributos["for"]) or (nodo and nodo.att_for)},
@@ -2359,6 +2849,42 @@ local function buildUntrainedAttributeSkills(data, nodo)
     return skills
 end
 
+local function addSheetAttackList(parent, data, nodo)
+    local attacks = groupTokenAttacks(data.ataques)
+    if #attacks == 0 then return end
+
+    local header = GUI.newLabel()
+    header.text = "Ataques"
+    header.width = 210
+    header.height = 22
+    header.fontStyle = "bold"
+    header.parent = parent
+
+    for _, attack in ipairs(attacks) do
+        local row = GUI.newFlowLayout()
+        row.width = 620
+        row.autoHeight = true
+        row.horzAlign = "leading"
+        row.parent = parent
+
+        local name = GUI.newLabel()
+        name.text = attackDisplayName(attack)
+        name.width = 155
+        name.height = 28
+        name.wordWrap = true
+        name.textTrimming = "none"
+        name.parent = row
+
+        for _, action in ipairs(attackActions(attack)) do
+            local width = math.max(74, math.min(320, #action.text * 7 + 14))
+            addRectangle(row, action.text, data, nodo, {
+                width = width, height = 26, attack = attack, action = action.kind
+            })
+        end
+        row:needRealign()
+    end
+end
+
 function rebuildDynamicButtons(ficha, nodo, data)
     local flw = GUI.findControlByName("flwDin", ficha)
     if not flw then return end
@@ -2376,11 +2902,6 @@ function rebuildDynamicButtons(ficha, nodo, data)
 
     local periciasAtributo = buildUntrainedAttributeSkills(data, nodo)
 
-    local ataques = {}
-    for _, atk in ipairs(data.ataques or {}) do
-        ataques[#ataques + 1] = atk.nome or ""
-    end
-
     local habilidades = {}
     for _, hab in ipairs(data.habilidades or {}) do
         habilidades[#habilidades + 1] = hab.nome or ""
@@ -2389,7 +2910,7 @@ function rebuildDynamicButtons(ficha, nodo, data)
     addActionRollColumns(flw, "Pericias", pericias, "#56CCF2", data, nodo, "Pericia: ", {
         {title = "Pericias de atributo", items = periciasAtributo, prefix = "Pericia: ", color = "#93C5FD"}
     })
-    addActionRollColumns(flw, "Ataques", ataques, "#EB5757", data, nodo, "Atk: ")
+    addSheetAttackList(flw, data, nodo)
     addActionRollColumns(flw, "Habilidades", habilidades, "#BB6BD9", data, nodo, "Hab: ")
 
     flw:needRepaint()
@@ -2410,6 +2931,7 @@ local function preencherFicha(ficha, nodo, data)
     nodo.deslocamento = data.deslocamento or ""
     nodo.iniciativa   = data.iniciativa or 0
     nodo.percepcao    = data.percepcao or 0
+    nodo.tesouro      = data.tesouro or ""
 
     nodo.mana = data.mana or 0
 
@@ -2453,6 +2975,7 @@ local function preencherFicha(ficha, nodo, data)
     end)(), " | ")
     -- Campos sem equivalente no template continuam acessíveis e exportáveis.
     nodo.originalSheet = data.originalSheet or ""
+    nodo[TOKEN_STATS_FORMAT_FIELD] = "2"
     nodo.dadosAdicionais = data.dadosAdicionais or ""
     nodo.saoNodeSourceJson = data.saoNodeSourceJson or ""
     if data.imagemURL and data.imagemURL ~= "" then nodo.imagemURL = imageURLForSource(data.imagemURL) end
@@ -2544,7 +3067,9 @@ local function chamarOpenAI(ficha, nodo, texto)
         body,
         function(xml)
             aplicarXMLNaFichaComConfirmacao(ficha, nodo, xml, function(ok, erro)
-                if not ok then
+                if ok and cleanText(nodo.originalSheet or "") == "" then
+                    nodo.originalSheet = texto
+                elseif not ok then
                     if erro then
                         showMessage(mensagemAmigavelGemini(erro, 200, xml))
                     else
@@ -3161,34 +3686,26 @@ local function showDetailPopup(control, texto, data)
     GUI.showPopup(popup, {placement = "mouse"})
 end
 
-local function rollAttackFromData(chat, nodo, atk, contexto, npcInfo)
+local function rollAttackFromData(chat, nodo, atk, contexto, npcInfo, action)
     if chat == nil or type(atk) ~= "table" then
         return false
     end
 
     atk = prepareAttackRollFields(atk)
 
-    local rolagemAtaque = cleanText(atk.rolagemAtaque or "")
-    if rolagemAtaque == "" then
-        rolagemAtaque = buildAttackRoll(atk.bonus)
+    local nome = atk.nome or ""
+    if action == nil or action == "attack" then
+        local roll = atk.rolagemAtaque ~= "" and atk.rolagemAtaque or buildAttackRoll(atk.bonus)
+        exibirAtaqueLocal(chat, nodo, nome, roll, contexto, npcInfo)
+        return true
     end
 
-    exibirAtaqueLocal(chat, nodo, atk.nome or "", rolagemAtaque, contexto, npcInfo)
-
-    local danos = decodeDamageRolls(atk.rolagensDano or "")
-
-    if #danos == 0 then
-        danos = extractDamageRolls(atk.dano or "")
+    local critical = action == "critical"
+    if critical then nome = nome .. " (crítico)" end
+    local rolls = attackDamageRolls(atk, critical)
+    for _, roll in ipairs(rolls) do
+        exibirDanoLocal(chat, nodo, nome, roll, contexto, npcInfo)
     end
-
-    if #danos == 0 and cleanText(atk.dano or "") ~= "" then
-        exibirDanoLocal(chat, nodo, atk.nome or "", atk.dano or "", contexto, npcInfo)
-    else
-        for _, roll in ipairs(danos) do
-            exibirDanoLocal(chat, nodo, atk.nome or "", roll, contexto, npcInfo)
-        end
-    end
-
     return true
 end
 
@@ -3198,19 +3715,22 @@ function addRectangle(flw, texto, data, nodo, opts)
     local rectangle = GUI.newButton()
     rectangle.align = opts.align or "none"
     rectangle.width = opts.width or 260
-    rectangle.height = 30
+    local textLength = #tostring(texto or "")
+    rectangle.height = opts.height or math.min(72, math.max(30, 30 * math.ceil(math.max(1, textLength) / 32)))
     rectangle.text = texto
     rectangle.fontColor = opts.fontColor or "white"
     rectangle.horzTextAlign = "leading"
-    rectangle.textTrimming = "character"
+    rectangle.vertTextAlign = "center"
+    rectangle.wordWrap = true
+    rectangle.textTrimming = "none"
     rectangle.canFocus = false
-    rectangle.margins = {top = 4, bottom = 4, right = 4}
+    rectangle.margins = opts.attack and {right = 4} or {top = 4, bottom = 4, right = 4}
     rectangle.parent = flw
 
     local nomeLimp = limparPrefixoBotao(texto)
 
     rectangle:addEventListener("onMenu", function(_, _, event)
-        showDetailPopup(rectangle, texto, data)
+        showDetailPopup(rectangle, opts.attack and ("Atk: " .. opts.attack.nome) or texto, data)
 
         if type(event) == "table" then
             event.handled = true
@@ -3226,13 +3746,21 @@ function addRectangle(flw, texto, data, nodo, opts)
 
         local chat = mesa.activeChat
 
+        if opts.attack then
+            rollAttackFromData(chat, nodo, opts.attack, rectangle, {
+                name = data.nome or (nodo and nodo.nome),
+                avatar = nodo and nodo.imagemURL
+            }, opts.action)
+            return
+        end
+
         ----------------------------------------------------
         -- PERÃCIA
         ----------------------------------------------------
         if texto:match("^Pericia:") or texto:match("^PerÃ­cia:") then
             local num = tonumber(nomeLimp:match("([+-]?%d+)$")) or 0
             local nomePericia = cleanText(nomeLimp:gsub("%s*[+-]?%d+%s*$", ""))
-            rolarExpressaoComoNpc(chat, nodo, "Pericia: " .. nomePericia, "1d20+" .. num, rectangle, {
+            rolarExpressaoComoNpc(chat, nodo, "Perícia: " .. nomePericia, buildAttackRoll(num), rectangle, {
                 name = data.nome or (nodo and nodo.nome),
                 avatar = nodo and nodo.imagemURL
             })
@@ -3245,39 +3773,10 @@ function addRectangle(flw, texto, data, nodo, opts)
         if texto:match("^Atk:") then
             for _, atk in ipairs(data.ataques or {}) do
                 if normalize(atk.nome) == normalize(nomeLimp) then
-                    do
-                        rollAttackFromData(chat, nodo, atk, rectangle, {
-                            name = data.nome or (nodo and nodo.nome),
-                            avatar = nodo and nodo.imagemURL
-                        })
-                        return
-                    end
-
-                    local bonus = tonumber(atk.bonus) or 0
-                    exibirAtaqueLocal(chat, nodo, "[Â§K4]" .. atk.nome .. "[Â§K1]" or "", "1d20+" .. bonus, rectangle, {
+                    rollAttackFromData(chat, nodo, atk, rectangle, {
                         name = data.nome or (nodo and nodo.nome),
                         avatar = nodo and nodo.imagemURL
                     })
-
-                    local danos = {}
-                    for d in (atk.dano or ""):gmatch("(%d+d%d+[%+%-]?%d*)") do
-                        danos[#danos + 1] = d
-                    end
-
-                    if #danos == 0 then
-                        exibirDanoLocal(chat, nodo, atk.nome or "", atk.dano or "", rectangle, {
-                            name = data.nome or (nodo and nodo.nome),
-                            avatar = nodo and nodo.imagemURL
-                        })
-                    else
-                        for _, roll in ipairs(danos) do
-                            exibirDanoLocal(chat, nodo, atk.nome or "", roll, rectangle, {
-                                name = data.nome or (nodo and nodo.nome),
-                                avatar = nodo and nodo.imagemURL
-                            })
-                        end
-                    end
-
                     return
                 end
             end
@@ -3318,7 +3817,6 @@ local activeTokenAttackTokenId = nil
 
 local function closeActiveTokenAttackPopup()
     local popup = activeTokenAttackPopup
-    local scene = activeTokenAttackScene
 
     activeTokenAttackPopup = nil
     activeTokenAttackScene = nil
@@ -3327,10 +3825,11 @@ local function closeActiveTokenAttackPopup()
     if popup ~= nil then
         local closed = false
 
-        if scene ~= nil and scene.viewport ~= nil and scene.viewport.closeForm ~= nil then
-            closed = pcall(function()
-                scene.viewport:closeForm(popup)
+        if GUI.closePopup ~= nil then
+            local ok, result = pcall(function()
+                return GUI.closePopup(popup)
             end)
+            closed = ok and result ~= false
         end
 
         if not closed then
@@ -3363,22 +3862,6 @@ local function resolveMesaChatFromSceneToken(scene, token)
     return nil
 end
 
-local function formatTokenAttackButtonText(atk)
-    local partes = {cleanText(atk.nome or "")}
-    local bonus = cleanText(atk.bonus or "")
-    local dano = cleanText(atk.dano or "")
-
-    if bonus ~= "" then
-        partes[#partes + 1] = bonus
-    end
-
-    if dano ~= "" then
-        partes[#partes + 1] = "(" .. dano .. ")"
-    end
-
-    return table.concat(partes, " ")
-end
-
 local function readTokenMenuCategories(token)
     local userData = safeTokenUserData(token)
 
@@ -3389,11 +3872,7 @@ local function readTokenMenuCategories(token)
     return readTokenMenuCategoriesFromUserData(userData)
 end
 
-local function formatTokenMenuItemText(categoryKey, item)
-    if categoryKey == "ataques" then
-        return formatTokenAttackButtonText(item)
-    end
-
+local function formatTokenMenuItemText(item)
     local nome = cleanText(item.nome or "")
     local texto = cleanText(item.texto or "")
 
@@ -3419,9 +3898,9 @@ local function sendTokenInfoToChat(chat, token, item, npcInfo)
     end
 end
 
-local function executeTokenMenuItem(categoryKey, item, chat, token, npcInfo)
+local function executeTokenMenuItem(categoryKey, item, chat, token, npcInfo, action)
     if categoryKey == "ataques" then
-        rollAttackFromData(chat, nil, item, token, npcInfo)
+        rollAttackFromData(chat, nil, item, token, npcInfo, action)
         return
     end
 
@@ -3435,67 +3914,440 @@ local function executeTokenMenuItem(categoryKey, item, chat, token, npcInfo)
     sendTokenInfoToChat(chat, token, item, npcInfo)
 end
 
-local function createTokenMenuSection(parent, categoryKey, title, items, scene, token, npcInfo, expandedStates, rerender)
-    if #items == 0 then
-        return
+local function tokenMenuItemValue(item)
+    local texto = trimMultiline(item and item.texto or "")
+    local valor = texto:match("^[^:\n]+:%s*(.*)$")
+
+    if valor ~= nil and valor ~= "" then
+        return valor
     end
 
-    local headerColor = "#FFFFFF"
-    local itemColor = "#E5E7EB"
+    return texto ~= "" and texto or cleanText(item and item.nome or "")
+end
 
-    for _, def in ipairs(TOKEN_MENU_CATEGORIES) do
-        if def.key == categoryKey then
-            headerColor = def.color or headerColor
-            itemColor = def.itemColor or itemColor
-            break
+local function tokenMenuBonusText(item, label)
+    local texto = tokenMenuItemValue(item)
+    local valor = texto:match("([+-]?%d+)%s*$")
+
+    if valor == nil then
+        return cleanText(item and item.texto or item and item.nome or "")
+    end
+
+    local numero = tonumber(valor) or 0
+    local sinal = numero >= 0 and "+" or ""
+    local prefixo = label and label ~= "" and (label .. " ") or ""
+    return prefixo .. sinal .. tostring(numero)
+end
+
+local function takeTokenMenuItem(items, used, predicate)
+    for index, item in ipairs(items or {}) do
+        if not used[item] and predicate(item) then
+            used[item] = true
+            return item
         end
     end
 
-    local expanded = expandedStates[categoryKey] == true
+    return nil
+end
 
-    if expanded then
-        for i = #items, 1, -1 do
-            local item = items[i]
-            local btn = GUI.newButton()
-            btn.align = "top"
-            btn.height = 30
-            btn.margins = {top = 3, left = 8}
-            btn.text = formatTokenMenuItemText(categoryKey, item)
-            btn.fontColor = itemColor
-            btn.horzTextAlign = "leading"
-            btn.textTrimming = "character"
-            btn.parent = parent
+local function tokenAttackIsRanged(atk)
+    local alcance = normalize(atk.alcance or "")
+    local tipo = normalize(atk.tipo or "")
+    local nome = normalize(atk.nome or "")
+    return alcance:find("dist", 1, true) ~= nil
+        or alcance:find("lon", 1, true) ~= nil
+        or tipo:find("dist", 1, true) ~= nil
+        or tipo:find("lon", 1, true) ~= nil
+        or nome:find("arco", 1, true) ~= nil
+        or nome:find("besta", 1, true) ~= nil
+end
 
-            btn.onClick = function()
-                local chat = resolveMesaChatFromSceneToken(scene, token)
+local function buildTokenMenuRows(categories, legacy)
+    local rows = {}
+    local used = {}
+    local profile = categories.perfil or {}
 
-                if chat == nil then
-                    showMessage("Chat nao encontrado.")
-                    return
-                end
+    local function addRow(fragments)
+        if #fragments > 0 then rows[#rows + 1] = fragments end
+    end
 
-                executeTokenMenuItem(categoryKey, item, chat, token, npcInfo)
+    local function section(title)
+        rows[#rows + 1] = {section = title}
+    end
+
+    local function textFragment(text, bold)
+        return {text = tostring(text or ""):gsub("%c", " "), bold = bold}
+    end
+
+    local function itemFragment(categoryKey, item, display, action)
+        return {
+            text = display or formatTokenMenuItemText(item),
+            item = item,
+            categoryKey = categoryKey,
+            clickable = action ~= nil or cleanText(item.rolagem or "") ~= "",
+            action = action
+        }
+    end
+
+    local function textBlock(text)
+        addRow({{text = trimMultiline(text), copyable = true}})
+    end
+
+    local function profileValue(label)
+        local item = takeTokenMenuItem(profile, used, function(entry)
+            return normalize(entry.nome) == label
+        end)
+        return item and tokenMenuItemValue(item) or ""
+    end
+
+    local name = profileValue("nome")
+    local nd = profileValue("nd")
+    local kind = profileValue("tipo")
+    local size = profileValue("tamanho")
+    local defense = profileValue("defesa")
+    local hp = profileValue("pv")
+    local mana = profileValue("mana")
+    local movement = cleanMovement(profileValue("deslocamento"))
+    local description = profileValue("descrição")
+    if description == "" then description = profileValue("descricao") end
+    local notes = profileValue("dados adicionais")
+    local original = profileValue("texto original")
+    local source = profileValue("fonte")
+    local reference = sheetReference(original, notes)
+    local stats = legacy and reference or {}
+
+    if legacy and nd ~= "" and type(stats.nd) == "string" and nd == stats.nd:match("^%d+") then
+        nd = stats.nd
+    end
+    if source == "" and reference.book and reference.page then
+        source = reference.book .. ", p. " .. tostring(reference.page)
+    end
+
+    if #profile > 0 or #(categories.resistencias or {}) > 0 or #(categories.sentidos or {}) > 0 then
+        section("Perfil")
+        local identity = cleanText(kind .. " " .. size)
+        if nd ~= "" then identity = "ND " .. nd .. (identity ~= "" and "  ·  " .. identity or "") end
+        if identity ~= "" then addRow({textFragment(identity)}) end
+
+        local awareness = {}
+        for _, field in ipairs({{"inici", "Iniciativa"}, {"percep", "Percepção"}}) do
+            local item = takeTokenMenuItem(profile, used, function(entry)
+                return normalize(entry.nome):find(field[1], 1, true) ~= nil
+            end)
+            if item then
+                awareness[#awareness + 1] = itemFragment("perfil", item, tokenMenuBonusText(item, field[2]))
+            end
+        end
+        local senses = {}
+        for _, item in ipairs(categories.sentidos or {}) do
+            local text = formatTokenMenuItemText(item)
+            if normalize(text) ~= "sentidos" then senses[#senses + 1] = text end
+            used[item] = true
+        end
+        if #senses == 0 and cleanText(reference.sentidos or "") ~= "" then senses[1] = reference.sentidos end
+        if #senses > 0 then awareness[#awareness + 1] = textFragment(table.concat(senses, ", ")) end
+        addRow(awareness)
+
+        local saves = {}
+        if defense ~= "" then saves[#saves + 1] = textFragment("Defesa " .. defense, true) end
+        for _, key in ipairs({"fort", "ref", "von"}) do
+            local save = takeTokenMenuItem(categories.resistencias, used, function(item)
+                return item.rolagem ~= "" and normalize(item.nome):find(key, 1, true) == 1
+            end)
+            local saved = save and tonumber(tokenMenuItemValue(save):match("[+-]?%d+%s*$"))
+            if save and (stats[key] == nil or saved ~= 0) then
+                saves[#saves + 1] = itemFragment("resistencias", save, tokenMenuBonusText(save, key:gsub("^%l", string.upper)))
+            elseif stats[key] ~= nil then
+                local label = key:gsub("^%l", string.upper) .. string.format(" %+d", stats[key])
+                local item = {nome = SAVE_NAMES[key], rolagem = buildAttackRoll(stats[key])}
+                saves[#saves + 1] = itemFragment("resistencias", item, label)
+            end
+        end
+        addRow(saves)
+
+        local resources = {}
+        if hp ~= "" then resources[#resources + 1] = "PV " .. hp end
+        if mana ~= "" then resources[#resources + 1] = "PM " .. mana end
+        if movement ~= "" then resources[#resources + 1] = "Deslocamento " .. movement end
+        if #resources > 0 then addRow({textFragment(table.concat(resources, "  ·  "), true)}) end
+
+        local other = {}
+        for _, item in ipairs(categories.resistencias or {}) do
+            if not used[item] then
+                other[#other + 1] = formatTokenMenuItemText(item)
+                used[item] = true
+            end
+        end
+        if #other > 0 then addRow({textFragment(table.concat(other, "  ·  "))}) end
+    end
+
+    local attacks = groupTokenAttacks(categories.ataques or {})
+    if #attacks > 0 then
+        section("Ataques")
+        local lastGroup
+        for _, atk in ipairs(attacks) do
+            local group = tokenAttackIsRanged(atk) and "À distância" or "Corpo a corpo"
+            if group ~= lastGroup then
+                addRow({textFragment(group)})
+                lastGroup = group
+            end
+            local row = {textFragment(attackDisplayName(atk), true)}
+            for _, action in ipairs(attackActions(atk)) do
+                row[#row + 1] = itemFragment("ataques", atk, action.text, action.kind)
+            end
+            addRow(row)
+
+            local kindText = cleanText(atk.tipo or "")
+            local kindNormalized = normalize(kindText):gsub("À", "a"):gsub("à", "a"):gsub("â", "a")
+            if kindNormalized == "corpo a corpo" or kindNormalized == "a distancia" then kindText = "" end
+            local details = cleanText(table.concat({kindText, atk.alcance or "", atk.descricao or "", atk.observacoes or ""}, " "))
+            if details ~= "" then addRow({textFragment(details)}) end
+        end
+    end
+
+    local attributes = {}
+    for _, item in ipairs(categories.atributos or {}) do
+        local key = normalize(item.nome):match("^%a+")
+        local value = key and (stats.attributes or {})[key]
+        local saved = tonumber(tokenMenuItemValue(item))
+        if value and saved and (saved == 0 or saved == -value) then
+            local label = key:upper() .. " " .. tostring(value)
+            attributes[#attributes + 1] = itemFragment("atributos", {nome = label, rolagem = buildAttackRoll(value)}, label)
+        else
+            attributes[#attributes + 1] = itemFragment("atributos", item)
+        end
+        used[item] = true
+    end
+    if #attributes > 0 then
+        section("Atributos")
+        addRow(attributes)
+    end
+
+    local skills = {}
+    for _, item in ipairs(categories.pericias or {}) do
+        if normalize(item.nome) ~= "perícias" and normalize(item.nome) ~= "pericias" then
+            skills[#skills + 1] = itemFragment("pericias", item)
+        end
+        used[item] = true
+    end
+    if #skills > 0 then
+        section("Perícias")
+        addRow(skills)
+    end
+
+    local function abilities(title, spells)
+        local entries = {}
+        for _, item in ipairs(categories.habilidades or {}) do
+            if (item.tipo == "magia") == spells then
+                entries[#entries + 1] = item
+                used[item] = true
+            end
+        end
+        if #entries == 0 then return end
+        section(title)
+        for _, item in ipairs(entries) do
+            local details = cleanText(item.descricao or "")
+            local kindText = not spells and cleanText(item.tipo or "") or ""
+            local heading = item.nome .. (kindText ~= "" and ("  ·  " .. kindText) or "")
+            local row = {itemFragment("habilidades", item, heading)}
+            if details ~= "" and normalize(details) ~= normalize(item.nome) then
+                row[#row + 1] = textFragment(details)
+            end
+            addRow(row)
+        end
+    end
+    abilities("Habilidades", false)
+    abilities("Magias", true)
+
+    if #(categories.equipamentos or {}) > 0 then
+        section("Equipamento e tesouro")
+        for _, item in ipairs(categories.equipamentos) do
+            addRow({textFragment(formatTokenMenuItemText(item))})
+            used[item] = true
+        end
+    end
+
+    for _, group in ipairs(TOKEN_MENU_CATEGORIES) do
+        if group.key ~= "ataques" then
+            for _, item in ipairs(categories[group.key] or {}) do
+                if not used[item] then addRow({itemFragment(group.key, item)}) end
             end
         end
     end
+    if description ~= "" then
+        section("Descrição")
+        textBlock(description)
+    end
+    if notes ~= "" and not reference.saoNodeDump then
+        section("Dados adicionais")
+        textBlock(notes)
+    end
 
-    local header = GUI.newButton()
-    header.align = "top"
-    header.height = 30
-    header.margins = {top = 4}
-    header.text = (expanded and "- " or "+ ") .. title .. " (" .. tostring(#items) .. ")"
-    header.fontColor = headerColor
-    header.fontStyle = "bold"
-    header.horzTextAlign = "leading"
-    header.parent = parent
-
-    header.onClick = function()
-        expandedStates[categoryKey] = not expandedStates[categoryKey]
-
-        if rerender ~= nil then
-            rerender()
+    if original ~= "" or source ~= "" then
+        section("Texto original")
+        if source ~= "" then
+            local page = source:match("^Ameaças de Arton, p%. (%d+)$")
+            local url = page == "115"
+                and ("https://jamboeditora.com.br/wp-content/uploads/2023/09/t20-ameacas-de-arton-previa-bonus.pdf#page=" .. page)
+            addRow({{text = source, url = url, clickable = url ~= nil and url ~= false}})
+        end
+        if original ~= "" then
+            textBlock(original)
+        else
+            addRow({textFragment("Texto indisponível na importação.")})
         end
     end
+    return rows, name ~= "" and name or nil
+end
+
+local function estimateTokenTextWidth(text, fontSize)
+    local characters = utf8.len(text) or #text
+    local _, narrow = text:gsub("[ ilI.,:;]", "")
+    local _, wide = text:gsub("[MWmw@]", "")
+    return math.max(8, math.ceil((characters * 0.61 - narrow * 0.23 + wide * 0.22) * (fontSize or 13)) + 5)
+end
+
+local function tokenWrappedTextHeight(text, width, fontSize)
+    local lines = 0
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        lines = lines + math.max(1, math.ceil(estimateTokenTextWidth(line, fontSize) / width))
+    end
+    return math.ceil(lines * fontSize * 1.3) + 4
+end
+
+local function createTokenInlineRectangle(parent, fragment, scene, token, npcInfo, contentWidth)
+    local texto = fragment.text
+    local damage = fragment.action == "damage" or fragment.action == "critical"
+    local rectangle = GUI.newRectangle()
+    rectangle.color = damage and "#3B302B" or "#292D35"
+    rectangle.strokeColor = damage and "#826449" or "#565D68"
+    rectangle.strokeSize = 1
+    rectangle.cornerType = "innerRound"
+    local textWidth = math.min(contentWidth - 13, estimateTokenTextWidth(texto))
+    rectangle.width = textWidth + 10
+    rectangle.height = math.max(24, tokenWrappedTextHeight(texto, textWidth, 13))
+    rectangle.margins = {right = 3, top = 1, bottom = 1}
+    rectangle.cursor = "handPoint"
+    rectangle.hitTest = true
+    rectangle.parent = parent
+
+    local label = GUI.newLabel()
+    label.align = "client"
+    label.text = texto
+    label.fontSize = 13
+    label.fontColor = fragment.url and "#B8D7FF" or (damage and "#FBE0BE" or "#F3F4F6")
+    label.horzTextAlign = "center"
+    label.vertTextAlign = "center"
+    label.margins = {left = 5, right = 5}
+    label.wordWrap = true
+    label.textTrimming = "none"
+    label.hitTest = false
+    label.parent = rectangle
+
+    rectangle.onClick = function()
+        if fragment.url then
+            GUI.openInBrowser(fragment.url)
+            return
+        end
+        local chat = resolveMesaChatFromSceneToken(scene, token)
+        if chat == nil then
+            showMessage("Chat não encontrado.")
+            return
+        end
+        executeTokenMenuItem(fragment.categoryKey, fragment.item, chat, token, npcInfo, fragment.action)
+    end
+
+    return rectangle
+end
+
+local function renderTokenMenuRow(parent, fragments, scene, token, npcInfo, contentWidth)
+    if fragments.section then
+        local bar = GUI.newRectangle()
+        bar.align = "top"
+        bar.height = 22
+        bar.margins = {top = 5, bottom = 2, right = 4}
+        bar.color = "#30343B"
+        bar.strokeSize = 0
+        bar.hitTest = false
+        bar.parent = parent
+
+        local label = GUI.newLabel()
+        label.align = "client"
+        label.margins = {left = 6}
+        label.fontSize = 13
+        label.fontStyle = "bold"
+        label.fontColor = "#E8EBF0"
+        label.text = fragments.section
+        label.hitTest = false
+        label.parent = bar
+        return bar.height + 7
+    end
+
+    if #fragments == 1 and fragments[1].copyable then
+        local fragment = fragments[1]
+        local label = GUI.newLabel()
+        label.align = "top"
+        label.height = tokenWrappedTextHeight(fragment.text, contentWidth, 13)
+        label.fontSize = 13
+        label.vertTextAlign = "leading"
+        label.wordWrap = true
+        label.textTrimming = "none"
+        label.text = fragment.text
+        label.hitTest = true
+        label:addEventListener("onMenu", function(_, _, event)
+            require("system").setClipboardText(fragment.text)
+            if type(event) == "table" then event.handled = true end
+        end)
+        label.parent = parent
+        return label.height
+    end
+
+    local row = GUI.newFlowLayout()
+    row.align = "top"
+    row.width = contentWidth
+    row.autoHeight = true
+    row.maxControlsPerLine = 80
+    row.lineSpacing = 1
+    row.horzAlign = "leading"
+    row.vertAlign = "center"
+    row.parent = parent
+
+    local rowHeight, lineHeight, lineWidth = 0, 0, 0
+    for _, fragment in ipairs(fragments) do
+        if fragment.text ~= "" then
+            local width, height
+            if fragment.clickable then
+                local button = createTokenInlineRectangle(row, fragment, scene, token, npcInfo, contentWidth)
+                width, height = button.width + 3, button.height + 2
+            else
+                local label = GUI.newLabel()
+                label.width = math.min(contentWidth, estimateTokenTextWidth(fragment.text))
+                label.height = tokenWrappedTextHeight(fragment.text, label.width, 13)
+                label.text = fragment.text
+                label.fontSize = 13
+                label.wordWrap = true
+                label.textTrimming = "none"
+                label.vertTextAlign = "center"
+                label.fontColor = "#E5E7EB"
+                if fragment.bold then
+                    label.fontStyle = "bold"
+                end
+                label.horzTextAlign = "leading"
+                label.margins = {right = math.min(3, contentWidth - label.width)}
+                label.parent = row
+                width, height = math.min(contentWidth, label.width + 3), label.height
+            end
+            if lineWidth + width > contentWidth then
+                rowHeight = rowHeight + lineHeight + 1
+                lineWidth, lineHeight = 0, 0
+            end
+            lineWidth = lineWidth + width
+            lineHeight = math.max(lineHeight, height)
+        end
+    end
+
+    row:needRealign()
+    return rowHeight + lineHeight
 end
 
 showTokenAttackPopup = function(scene, token)
@@ -3504,7 +4356,7 @@ showTokenAttackPopup = function(scene, token)
         return
     end
 
-    local categories = readTokenMenuCategories(token)
+    local categories, legacy = readTokenMenuCategories(token)
     local ataques = readTokenAttacks(token)
 
     if next(categories) == nil and #ataques > 0 then
@@ -3518,14 +4370,30 @@ showTokenAttackPopup = function(scene, token)
 
     closeActiveTokenAttackPopup()
 
+    local npcInfo = getTokenNpcInfo(token)
+    local rows, name = buildTokenMenuRows(categories, legacy)
+    name = name or npcInfo.name
+    local maxLineWidth = 420
+    for _, row in ipairs(rows) do
+        local width = 0
+        for _, fragment in ipairs(row) do
+            if not fragment.copyable then
+                width = width + estimateTokenTextWidth(fragment.text) + (fragment.clickable and 13 or 3)
+            end
+        end
+        maxLineWidth = math.max(maxLineWidth, width)
+    end
+
+    local contentWidth = math.min(640, math.max(maxLineWidth, estimateTokenTextWidth(name, 22)))
+    local titleHeight = tokenWrappedTextHeight(name, contentWidth, 22)
     local popup = GUI.newPopupForm()
-    popup.width = 360
-    popup.height = 420
+    popup.width = contentWidth + 40
+    popup.height = 400
     popup.theme = "dark"
     popup.cancelable = true
     popup.drawContainer = true
     popup.resizable = false
-    popup.movable = false
+    popup.movable = true
 
     local layout = GUI.newLayout()
     layout.align = "client"
@@ -3534,44 +4402,25 @@ showTokenAttackPopup = function(scene, token)
 
     local titulo = GUI.newLabel()
     titulo.align = "top"
-    titulo.height = 22
-    titulo.text = "Menu do token"
-    titulo.fontSize = 13
+    titulo.height = titleHeight
+    titulo.text = name
+    titulo.fontSize = 22
     titulo.fontStyle = "bold"
     titulo.fontColor = "#FFFFFF"
+    titulo.wordWrap = true
+    titulo.textTrimming = "none"
     titulo.parent = layout
 
     local lista = GUI.newScrollBox()
     lista.align = "client"
     lista.parent = layout
 
-    local npcInfo = getTokenNpcInfo(token)
-
-    local expandedStates = {}
-    local renderMenu = nil
-
-    renderMenu = function()
-        local children = {}
-
-        for _, child in ipairs(lista:getChildren()) do
-            children[#children + 1] = child
-        end
-
-        for _, child in ipairs(children) do
-            child:destroy()
-        end
-
-        for i = #TOKEN_MENU_CATEGORIES, 1, -1 do
-            local def = TOKEN_MENU_CATEGORIES[i]
-            local items = categories[def.key] or {}
-
-            createTokenMenuSection(lista, def.key, def.title, items, scene, token, npcInfo, expandedStates, renderMenu)
-        end
-
-        lista:needRepaint()
+    local rowsHeight = 0
+    for _, row in ipairs(rows) do
+        rowsHeight = rowsHeight + renderTokenMenuRow(lista, row, scene, token, npcInfo, contentWidth)
     end
-
-    renderMenu()
+    popup.height = math.min(650, math.max(200, titleHeight + rowsHeight + 58))
+    lista:needRepaint()
 
     activeTokenAttackPopup = popup
     activeTokenAttackScene = scene
@@ -3589,22 +4438,10 @@ showTokenAttackPopup = function(scene, token)
         end)
     end
 
-    local shown = false
-    if scene.viewport ~= nil and scene.viewport.showForm ~= nil then
-        shown = pcall(function()
-            scene.viewport:showForm(popup, {placement = "mouse", onClose = onClosed})
-        end)
-    end
-
-    if not shown then
+    pcall(function()
         GUI.showPopup(popup, {placement = "mouse", onClose = onClosed})
-    end
+    end)
 
-    setTimeout(function()
-        if activeTokenAttackPopup == popup then
-            renderMenu()
-        end
-    end, 1)
 end
 
 local function tokenFromSelection(scene, item)
@@ -3624,6 +4461,21 @@ local function tokenFromSelection(scene, item)
     return nil
 end
 
+local function isMouseThreeEvent(...)
+    local args = {...}
+
+    for _, value in ipairs(args) do
+        if type(value) == "table" then
+            local button = value.button or value.mouseButton or value.which
+            if button == 2 or button == "middle" or button == "mid" or button == "mouseMiddle" or button == "mbMiddle" then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
 local function registerTokenAttackPopupPlugin()
     if MonsterIATokenAttackPluginHandle ~= nil then
         pcall(function()
@@ -3639,15 +4491,23 @@ local function registerTokenAttackPopupPlugin()
             return
         end
 
-        items:addEventListener("OnItemSelected", function(item)
-            setTimeout(function()
-                local token = tokenFromSelection(scene, item)
-
-                if token ~= nil and token.isObjectAlive and token.selected then
-                    showTokenAttackPopup(scene, token)
+        local viewport = scene and scene.viewport or nil
+        if viewport ~= nil and viewport.addEventListener ~= nil then
+            viewport:addEventListener("onMouseDown", function(...)
+                if not isMouseThreeEvent(...) then
+                    return
                 end
-            end, 1)
-        end)
+
+                local token = tokenFromSelection(scene, nil)
+                if token ~= nil and token.isObjectAlive and token.selected then
+                    setTimeout(function()
+                        if token.isObjectAlive and token.selected then
+                            showTokenAttackPopup(scene, token)
+                        end
+                    end, 1)
+                end
+            end)
+        end
 
         items:addEventListener("OnItemDeselected", function(item)
             if item == nil then

@@ -50,7 +50,7 @@
             local mod  = tonumber(node[campo]) or 0
             local nome = node.nome or "Criatura"
 
-            rolarExpressaoComoNpc(chat, node, rotulo .. " (" .. nome .. ")", "1d20+" .. mod, self, {
+            rolarExpressaoComoNpc(chat, node, rotulo .. " (" .. nome .. ")", string.format("1d20%+d", mod), self, {
                 name = node.nome,
                 avatar = node.imagemURL
             })
@@ -222,7 +222,7 @@
 
                     <layout align="top" height="30" margins="{top=4}">
                         <label align="left" width="50" text="Nome:" />
-                        <edit align="left" width="300" field="nome" />
+                        <edit align="left" width="520" field="nome" />
                     </layout>
 
                     <layout align="top" height="30">
@@ -367,7 +367,7 @@
                         <textEditor field="dadosAdicionais" align="client" height="80" readOnly="true" />
                     </layout>
                     <layout align="top" height="110" margins="{top=8}">
-                        <label text="originalSheet:" align="top" height="20" />
+                        <label text="Texto original" align="top" height="20" />
                         <textEditor field="originalSheet" align="client" height="80" readOnly="true" />
                     </layout>
 

@@ -69,7 +69,9 @@ async function main() {
     }
 
     log(`Iniciando proxy em ${host}:${port}; fila preservada em ${process.env.FIRECAST_QUEUE_FILE || path.join(root, ".sao-node-transfers.json")}.`);
-    const childArgs = ["--env-file-if-exists=.env", proxyScript];
+    // gemini-proxy.js loads .env itself so this launcher also works with the
+    // Node 18 runtime used by the packaged Firecast distribution.
+    const childArgs = [proxyScript];
     const child = spawn(process.execPath, childArgs, { cwd: root, env: process.env, stdio: "inherit" });
     const forward = (signal) => { if (!child.killed) child.kill(signal); };
     process.once("SIGINT", () => forward("SIGINT"));
