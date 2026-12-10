@@ -199,6 +199,18 @@ function setCors(req, res) {
 }
 app.use((req, res, next) => setCors(req, res) || next());
 function transferPayload(body, transferId, timestamp) {
+    const state = { status: "queued", createdAt: timestamp, updatedAt: timestamp, claimedBy: null, claimedAt: 0, message: "" };
+    if (body.kind === "group") {
+        const { id, name, imageUrl, members } = body.group;
+        return {
+            transferId, kind: "group", campaignId: asString(body.campaignId, 500),
+            group: {
+                id: asString(id, 500), name: asString(name, 500), imageUrl: normalizeImageUrl(imageUrl),
+                members: members.map(member => ({ name: asString(member.name, 500), imageUrl: normalizeImageUrl(member.imageUrl) }))
+            },
+            ...state
+        };
+    }
     const monster = body.monster && typeof body.monster === "object" ? body.monster : {};
     const media = monster.media && typeof monster.media === "object" ? monster.media : {};
     const imageUrl = normalizeImageUrl([body.imageUrl, body.imageURL, body.imagemURL, body.image, monster.imageUrl, monster.imageURL, monster.imagemURL, monster.image, media.imageUrl, media.imageURL, media.url, media.image]
@@ -206,9 +218,15 @@ function transferPayload(body, transferId, timestamp) {
     return {
         transferId, xml: asString(body.xml, 2000000), campaignId: asString(body.campaignId, 500), monsterId: asString(body.monsterId, 500),
         monsterName: asString(body.monsterName || body.monster?.name || "Criatura", 500) || "Criatura", imageUrl,
-        originalSheet: body.originalSheet ?? null, saoNodeSourceJson: body.saoNodeSourceJson ?? null, monster: body.monster ?? null, status: "queued", createdAt: timestamp, updatedAt: timestamp,
-        claimedBy: null, claimedAt: 0, message: ""
+        originalSheet: body.originalSheet ?? null, saoNodeSourceJson: body.saoNodeSourceJson ?? null, monster: body.monster ?? null, ...state
     };
+}
+
+function validGroupTransfer(body) {
+    const { group } = body;
+    return typeof body.campaignId === "string" && body.campaignId.trim() &&
+        typeof group?.id === "string" && group.id.trim() && typeof group.name === "string" && group.name.trim() &&
+        Array.isArray(group.members) && group.members.every(member => typeof member?.name === "string" && member.name.trim());
 }
 // Recebe uma transferência completa (contrato novo) ou resgata um ticket do
 // contrato antigo. Nos dois casos a fila persistida é a mesma.
@@ -243,7 +261,9 @@ app.post("/sao-node/transfers", async (req, res) => {
     }
 
     const transferId = asString(body.transferId, 500) || newTransferId();
-    if (!body.xml || typeof body.xml !== "string") return res.status(400).json({ error: "xml_ausente" });
+    if (body.kind === "group") {
+        if (!validGroupTransfer(body)) return res.status(400).json({ error: "grupo_invalido", message: "O grupo precisa de nome, campanha e lista de jogadores." });
+    } else if (!body.xml || typeof body.xml !== "string") return res.status(400).json({ error: "xml_ausente" });
     const existing = transfers.get(transferId);
     if (existing) return res.status(202).json({ ok: true, transferId, status: existing.status, monsterName: existing.monsterName });
     const activeCount = [...transfers.values()].filter((item) => item.status === "queued" || item.status === "claimed").length;
@@ -269,7 +289,7 @@ app.get("/sao-node/transfers/next", (req, res) => {
     const consumerId = asString(req.query.consumerId, 200).trim();
     if (!consumerId) return res.status(400).json({ error: "consumer_id_ausente" });
     const timestamp = now(); rememberConsumer(consumerId, timestamp);
-    const transfer = [...transfers.values()].find((item) => item.status === "queued");
+    const transfer = [...transfers.values()].find((item) => item.status === "queued" && (item.kind !== "group" || req.query.includeGroups === "1"));
     if (!transfer) return res.status(204).end();
     const previousClaim = { status: transfer.status, claimedBy: transfer.claimedBy, claimedAt: transfer.claimedAt, updatedAt: transfer.updatedAt };
     transfer.status = "claimed"; transfer.claimedBy = consumerId; transfer.claimedAt = timestamp; transfer.updatedAt = timestamp;

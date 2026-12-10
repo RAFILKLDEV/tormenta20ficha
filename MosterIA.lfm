@@ -93,7 +93,13 @@
             </event>
         </button>
 
-        <label name="lblSaoNodeStatus" text="Pausado" width="520" align="left" margins="{left=12}" />
+        <button text="Grupos recebidos" width="138" align="left" margins="{left=8}">
+            <event name="onClick">
+                abrirGruposSaoNode(self);
+            </event>
+        </button>
+
+        <label name="lblSaoNodeStatus" text="Pausado" align="client" margins="{left=12}" />
     </layout>
 
     <!-- LISTA DE MONSTROS -->

@@ -3309,10 +3309,105 @@ local function bridgeSelectNode(ficha, node)
     end)
 end
 
+local function bridgeSavedGroups(sheet)
+    local groups = {}
+    for _, node in ipairs(ndb.getChildNodes(sheet and sheet.saoNodeGroups)) do
+        local ok, saved = pcall(json.decode, node.payload or "")
+        if ok and type(saved) == "table" and type(saved.group) == "table" then
+            groups[#groups + 1] = {node = node, saved = saved}
+        end
+    end
+    return groups
+end
+
+function abrirGruposSaoNode(ficha)
+    local groups = bridgeSavedGroups(ficha.sheet)
+    if #groups == 0 then
+        showMessage("Nenhum grupo recebido do SAO-NODE.")
+        return
+    end
+    table.sort(groups, function(a, b) return a.saved.group.name < b.saved.group.name end)
+
+    local popup = GUI.newPopupForm()
+    popup.width, popup.height = 460, 420
+    popup.theme, popup.cancelable, popup.drawContainer = "dark", true, true
+    local content = GUI.newLayout()
+    content.align = "client"
+    content.padding = {left = 10, right = 10, top = 10, bottom = 10}
+    content.parent = popup
+
+    local picker = GUI.newComboBox()
+    picker.align, picker.height, picker.parent = "top", 32, content
+    local names, values = {}, {}
+    for i, entry in ipairs(groups) do
+        names[i], values[i] = entry.saved.group.name, tostring(i)
+    end
+    picker.items, picker.values = names, values
+
+    local cover = GUI.newImage()
+    cover.align, cover.height, cover.style = "top", 155, "autoFit"
+    cover.center, cover.parent = true, content
+
+    local rows = GUI.newScrollBox()
+    rows.align, rows.parent = "client", content
+    local roster
+    local function showGroup()
+        local entry = groups[tonumber(picker.value) or 1]
+        local group = entry.saved.group
+        cover.src = imageURLForDisplay(group.imageUrl)
+        cover.visible = cover.src ~= ""
+        if roster ~= nil then roster:destroy() end
+        roster = GUI.newLayout()
+        roster.align, roster.parent = "top", rows
+        roster.height = math.max(1, #group.members) * 36
+        for _, member in ipairs(group.members) do
+            local row = GUI.newLayout()
+            row.align, row.height, row.parent = "top", 36, roster
+            local portrait = GUI.newImage()
+            portrait.align, portrait.width, portrait.style = "left", 32, "autoFit"
+            portrait.center, portrait.src, portrait.parent = true, imageURLForDisplay(member.imageUrl), row
+            local name = GUI.newLabel()
+            name.align, name.text, name.parent = "client", member.name, row
+            name.margins = {left = 8}
+        end
+        if #group.members == 0 then
+            local empty = GUI.newLabel()
+            empty.align, empty.text, empty.parent = "client", "Nenhum jogador no grupo.", roster
+        end
+    end
+    picker.value = "1"
+    picker:addEventListener("onChange", showGroup)
+    showGroup()
+    GUI.showPopup(popup, {onClose = function() popup:destroy() end})
+end
+
+local function applyBridgeGroup(ficha, transfer)
+    local group = transfer.group
+    if type(group) ~= "table" or type(group.id) ~= "string" or type(group.name) ~= "string" or type(group.members) ~= "table" or type(transfer.campaignId) ~= "string" then
+        error("Grupo inválido na transferência.")
+    end
+    local sheet = ficha.sheet
+    local node
+    for _, entry in ipairs(bridgeSavedGroups(sheet)) do
+        if entry.saved.campaignId == transfer.campaignId and entry.saved.group.id == group.id then
+            if (tonumber(entry.saved.createdAt) or 0) > (tonumber(transfer.createdAt) or 0) then return end
+            node = entry.node
+            break
+        end
+    end
+    local payload = json.encode({campaignId = transfer.campaignId, createdAt = transfer.createdAt, group = group})
+    if node == nil then
+        local groups = sheet.saoNodeGroups or ndb.createChildNode(sheet, "saoNodeGroups")
+        node = ndb.createChildNode(groups)
+    end
+    node.payload = payload
+end
+
 local function applyBridgeTransfer(transfer)
     local transferId = tostring(transfer.transferId or transfer.id or "")
+    local isGroup = transfer.kind == "group"
     local xml = transfer.xml or transfer.xmlCriatura or ""
-    if transferId == "" or xml == "" then
+    if transferId == "" or (not isGroup and xml == "") then
         bridgeAck(transferId, "failed", "transferencia sem XML ou identificador")
         bridgeReport("Transferencia invalida: faltam XML ou identificador.")
         return
@@ -3322,7 +3417,7 @@ local function applyBridgeTransfer(transfer)
         bridgeAck(
             transferId,
             receipt and receipt.status or "applied",
-            receipt and receipt.message or "Ficha aplicada no MonsterIA",
+            receipt and receipt.message or (isGroup and "Grupo recebido no MonsterIA" or "Ficha aplicada no MonsterIA"),
             receipt and receipt.onConfirmed
         )
         return
@@ -3334,15 +3429,24 @@ local function applyBridgeTransfer(transfer)
         return
     end
     if not bridgeCanWrite(ficha) then
-        bridgeAck(transferId, "failed", "somente o mestre pode receber monstros")
-        bridgeReport("Somente o mestre pode receber monstros.")
+        bridgeAck(transferId, "failed", "Somente o mestre pode receber transferências.")
+        bridgeReport("Somente o mestre pode receber transferências.")
         saoNodeBridge.seen[transferId] = true
         return
     end
 
-    local nomeTransferencia = tostring(transfer.monsterName or "Criatura")
+    local nomeTransferencia = tostring((isGroup and transfer.group and transfer.group.name) or transfer.monsterName or "Criatura")
     saoNodeBridge.lastTransferDetail = nomeTransferencia
     bridgeSetStatus("applying", nomeTransferencia)
+    if isGroup then
+        applyBridgeGroup(ficha, transfer)
+        saoNodeBridge.seen[transferId] = true
+        bridgeSetStatus("confirming", nomeTransferencia)
+        bridgeAck(transferId, "applied", "Grupo recebido no MonsterIA", function()
+            bridgeSetStatus("received", nomeTransferencia .. "; consulte Grupos recebidos")
+        end)
+        return
+    end
     local existing = bridgeFindExistingNode(ficha, transferId)
     if existing ~= nil then
         bridgeSelectNode(ficha, existing)
@@ -3443,7 +3547,7 @@ local function pollSaoNodeBridge()
                 return
             end
             bridgeConnection(true)
-            local url = SAO_NODE_BRIDGE_URL .. "/sao-node/transfers/next?consumerId=" .. urlEncode(saoNodeBridge.consumerId)
+            local url = SAO_NODE_BRIDGE_URL .. "/sao-node/transfers/next?consumerId=" .. urlEncode(saoNodeBridge.consumerId) .. "&includeGroups=1"
             saoNodeBridge.activeRequest = httpGET(url,
                 function(responseBody, status)
                     if not saoNodeBridge.enabled or cycle ~= saoNodeBridge.generation then return end
